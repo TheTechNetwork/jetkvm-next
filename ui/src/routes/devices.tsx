@@ -1,102 +1,113 @@
-import { useLoaderData, useRevalidator } from "react-router-dom";
+import { ArrowRightIcon } from "@phosphor-icons/react/ArrowRight";
+import { DevicesIcon } from "@phosphor-icons/react/Devices";
+import { useState } from "react";
+import { Outlet, useLoaderData, useRevalidator, type LoaderFunction } from "react-router";
+import { useInterval } from "usehooks-ts";
 
-import DashboardNavbar from "@components/Header";
-import { LinkButton } from "@components/Button";
-import KvmCard from "@components/KvmCard";
-import useInterval from "@/hooks/useInterval";
 import { checkAuth } from "@/main";
-import { User } from "@/hooks/stores";
+import { CLOUD_API } from "@/ui.config";
+import { LinkButton } from "@components/Button";
 import EmptyCard from "@components/EmptyCard";
-import { LuMonitorSmartphone } from "react-icons/lu";
-import { ArrowRightIcon } from "@heroicons/react/16/solid";
+import DashboardNavbar from "@components/Header";
+import KvmCard from "@components/KvmCard";
+import { User } from "@hooks/stores";
+import { m } from "@localizations/messages";
 
-interface LoaderData {
-  devices: { id: string; name: string; online: boolean; lastSeen: string }[];
-  user: User;
+export interface CloudDevice {
+  id: string;
+  name: string;
+  online: boolean;
+  lastSeen: string;
+  version: string;
 }
 
-export const loader = async () => {
+interface LoaderData {
+  devices: CloudDevice[] | null;
+  user: User;
+}
+const loader: LoaderFunction = async () => {
   const user = await checkAuth();
 
   try {
-    const res = await fetch(`${import.meta.env.VITE_CLOUD_API}/devices`, {
+    const res = await fetch(`${CLOUD_API}/devices`, {
       method: "GET",
       credentials: "include",
       mode: "cors",
     });
 
+    if (!res.ok) throw new Error(res.statusText);
     const { devices } = await res.json();
     return { devices, user };
   } catch (e) {
     console.error(e);
-    return { devices: [] };
+    return { devices: null, user };
   }
 };
 
 export default function DevicesRoute() {
-  const { devices, user } = useLoaderData() as LoaderData;
+  const { devices: loaded, user } = useLoaderData() as LoaderData;
+  const [devices, setDevices] = useState<CloudDevice[]>(loaded ?? []);
+  if (loaded && loaded !== devices) setDevices(loaded);
   const revalidate = useRevalidator();
   useInterval(revalidate.revalidate, 4000);
   return (
-    <div className="relative h-full">
-      <div className="grid h-full select-none grid-rows-headerBody">
+    <div className="relative h-full bg-column">
+      <div className="grid h-full grid-rows-(--grid-headerBody) select-none">
         <DashboardNavbar
           isLoggedIn={!!user}
-          primaryLinks={[{ title: "Cloud Devices", to: "/devices" }]}
+          links={[{ title: "Cloud devices", to: "/devices" }]}
           userEmail={user?.email}
           picture={user?.picture}
         />
 
-        <div className="flex h-full overflow-hidden">
-          <div className="w-full h-full px-4 mx-auto space-y-6 sm:max-w-6xl sm:px-8 md:max-w-7xl md:px-12 lg:max-w-8xl">
-            <div className="flex items-center justify-between pb-4 mt-8 border-b border-b-slate-800/20 dark:border-b-slate-300/20">
+        <div className="flex h-full overflow-y-auto">
+          <div className="mx-auto h-full w-full space-y-6 px-4 sm:max-w-6xl sm:px-8 md:max-w-7xl md:px-12 lg:max-w-8xl">
+            <div className="mt-8 flex items-center justify-between border-b border-line pb-4">
               <div>
-                <h1 className="text-xl font-bold text-black dark:text-white">
-                  Cloud KVMs
-                </h1>
-                <p className="text-base text-slate-700 dark:text-slate-400">
-                  Manage your cloud KVMs and connect to them securely.
-                </p>
+                <h1 className="text-xl font-semibold text-ink">{m.cloud_kvms()}</h1>
+                <p className="text-sm text-ink-muted">{m.cloud_kvms_description()}</p>
               </div>
             </div>
 
             {devices.length === 0 ? (
               <div className="max-w-3xl">
                 <EmptyCard
-                  IconElm={LuMonitorSmartphone}
-                  headline="No devices found"
-                  description="You don't have any devices with enabled JetKVM Cloud yet."
+                  IconElm={DevicesIcon}
+                  headline={m.cloud_kvms_no_devices()}
+                  description={m.cloud_kvms_no_devices_description()}
                   BtnElm={
                     <LinkButton
                       to="https://jetkvm.com/docs/networking/remote-access"
                       size="SM"
                       theme="primary"
                       TrailingIcon={ArrowRightIcon}
-                      text="Learn more"
+                      text={m.learn_more()}
                     />
                   }
                 />
               </div>
             ) : (
-              <>
-                <div className="grid gap-4 sm:grid-cols-2 md:grid-cols-3">
-                  {devices.map(x => {
-                    return (
-                      <KvmCard
-                        key={x.id}
-                        id={x.id}
-                        title={x.name ?? x.id}
-                        lastSeen={x.lastSeen ? new Date(x.lastSeen) : null}
-                        online={x.online}
-                      />
-                    );
-                  })}
-                </div>
-              </>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {devices.map(x => {
+                  return (
+                    <KvmCard
+                      key={x.id}
+                      id={x.id}
+                      title={x.name ?? x.id}
+                      lastSeen={x.lastSeen ? new Date(x.lastSeen) : null}
+                      online={x.online}
+                      appVersion={x.version}
+                    />
+                  );
+                })}
+              </div>
             )}
           </div>
         </div>
       </div>
+      <Outlet context={devices} />
     </div>
   );
 }
+
+DevicesRoute.loader = loader;

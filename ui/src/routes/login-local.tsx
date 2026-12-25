@@ -1,130 +1,120 @@
-import SimpleNavbar from "@components/SimpleNavbar";
-import GridBackground from "@components/GridBackground";
-import Container from "@components/Container";
-import Fieldset from "@components/Fieldset";
-import { ActionFunctionArgs, Form, redirect, useActionData } from "react-router-dom";
-import { InputFieldWithLabel } from "@components/InputField";
-import { Button } from "@components/Button";
+import { EyeIcon } from "@phosphor-icons/react/Eye";
+import { EyeSlashIcon } from "@phosphor-icons/react/EyeSlash";
 import { useState } from "react";
-import { LuEye, LuEyeOff } from "react-icons/lu";
-import LogoBlueIcon from "@/assets/logo-blue.png";
-import LogoWhiteIcon from "@/assets/logo-white.svg";
-import api from "../api";
-import { DeviceStatus } from "./welcome-local";
-import ExtLink from "../components/ExtLink";
+import { Form, redirect, useActionData, useLoaderData, useSearchParams } from "react-router";
+import type { ActionFunction, ActionFunctionArgs, LoaderFunction } from "react-router";
 
-const loader = async () => {
+import api from "@/api";
+import { DEVICE_API } from "@/ui.config";
+import { Button } from "@components/Button";
+import ExtLink from "@components/ExtLink";
+import Fieldset from "@components/Fieldset";
+import { FlowPage } from "@components/FlowPage";
+import { InputFieldWithLabel } from "@components/InputField";
+import { m } from "@localizations/messages.js";
+import { DeviceStatus } from "@routes/welcome-local";
+
+const loader: LoaderFunction = async () => {
   const res = await api
-    .GET(`${import.meta.env.VITE_SIGNAL_API}/device/status`)
+    .GET(`${DEVICE_API}/device/status`)
     .then(res => res.json() as Promise<DeviceStatus>);
 
   if (!res.isSetup) return redirect("/welcome");
 
-  const deviceRes = await api.GET(`${import.meta.env.VITE_SIGNAL_API}/device`);
+  const deviceRes = await api.GET(`${DEVICE_API}/device`);
   if (deviceRes.ok) return redirect("/");
-  return null;
+  return res;
 };
 
-const action = async ({ request }: ActionFunctionArgs) => {
+const action: ActionFunction = async ({ request }: ActionFunctionArgs) => {
   const formData = await request.formData();
   const password = formData.get("password");
 
   try {
-    const response = await api.POST(
-      `${import.meta.env.VITE_SIGNAL_API}/auth/login-local`,
-      {
-        password,
-      },
-    );
+    const response = await api.POST(`${DEVICE_API}/auth/login-local`, {
+      password,
+    });
 
     if (response.ok) {
       return redirect("/");
+    } else if (response.status === 429) {
+      // Rate limited - extract retry time from response
+      const data = await response.json();
+      const retryAfter = data.retry_after || 60;
+      const minutes = Math.ceil(retryAfter / 60);
+      return { error: m.local_auth_error_rate_limited({ minutes: minutes.toString() }) };
     } else {
-      return { error: "Invalid password" };
+      return { error: m.invalid_password() };
     }
   } catch (error) {
-    return { error: "An error occurred while logging in" };
+    console.error(error);
+    return { error: m.login_error() };
   }
 };
 
 export default function LoginLocalRoute() {
-  const actionData = useActionData() as { error?: string; success?: boolean };
+  const { sku } = useLoaderData() as DeviceStatus;
+  const actionData = useActionData() as { error?: string } | undefined;
   const [showPassword, setShowPassword] = useState(false);
+  const [searchParams] = useSearchParams();
+  const sessionExpired = searchParams.get("reason") === "session_expired";
 
   return (
-    <>
-      <GridBackground />
-      <div className="grid min-h-screen grid-rows-layout">
-        <SimpleNavbar />
-        <Container>
-          <div className="flex items-center justify-center w-full h-full isolate">
-            <div className="max-w-2xl -mt-32 space-y-8">
-              <div className="flex items-center justify-center">
-                <img src={LogoWhiteIcon} alt="" className="-ml-4 h-[32px] hidden dark:block" />
-                <img src={LogoBlueIcon} alt="" className="-ml-4 h-[32px] dark:hidden" />
+    <FlowPage
+      title={m.login_welcome_back()}
+      sku={sku ?? "jetkvm"}
+      description={m.login_enter_password_description()}
+      footer={
+        <ExtLink
+          href="https://jetkvm.com/docs/networking/local-access#reset-password"
+          className="hover:underline"
+        >
+          {m.login_forgot_password()}
+        </ExtLink>
+      }
+    >
+      {sessionExpired && (
+        <p className="text-[13px] font-medium text-amber-700 dark:text-amber-400">
+          {m.login_session_expired()}
+        </p>
+      )}
+      <Fieldset>
+        <Form method="POST" className="space-y-4">
+          <InputFieldWithLabel
+            label={m.login_password_label()}
+            type={showPassword ? "text" : "password"}
+            name="password"
+            autoComplete="current-password"
+            placeholder={m.login_enter_password()}
+            size="LG"
+            autoFocus
+            error={actionData?.error}
+            TrailingElm={
+              <div
+                onClick={() => setShowPassword(!showPassword)}
+                className="pointer-events-auto cursor-pointer text-ink-subtle"
+                role="switch"
+                aria-checked={showPassword}
+              >
+                {showPassword ? (
+                  <EyeIcon className="size-4" />
+                ) : (
+                  <EyeSlashIcon className="size-4" />
+                )}
               </div>
-
-              <div className="space-y-2 text-center">
-                <h1 className="text-4xl font-semibold text-black dark:text-white">Welcome back to JetKVM</h1>
-                <p className="font-medium text-slate-600 dark:text-slate-400">
-                  Enter your password to access your JetKVM.
-                </p>
-              </div>
-
-              <Fieldset className="space-y-12">
-                <Form method="POST" className="max-w-sm mx-auto space-y-4">
-                  <div className="space-y-4">
-                    <InputFieldWithLabel
-                      label="Password"
-                      type={showPassword ? "text" : "password"}
-                      name="password"
-                      placeholder="Enter your password"
-                      autoFocus
-                      error={actionData?.error}
-                      TrailingElm={
-                        showPassword ? (
-                          <div
-                            onClick={() => setShowPassword(false)}
-                            className="pointer-events-auto"
-                          >
-                            <LuEye className="w-4 h-4 cursor-pointer text-slate-500 dark:text-slate-400" />
-                          </div>
-                        ) : (
-                          <div
-                            onClick={() => setShowPassword(true)}
-                            className="pointer-events-auto"
-                          >
-                            <LuEyeOff className="w-4 h-4 cursor-pointer text-slate-500 dark:text-slate-400" />
-                          </div>
-                        )
-                      }
-                    />
-                  </div>
-
-                  <Button
-                    size="LG"
-                    theme="primary"
-                    fullWidth
-                    type="submit"
-                    text="Log In"
-                    textAlign="center"
-                  />
-
-                  <div className="flex justify-start mt-4 text-xs text-slate-500 dark:text-slate-400">
-                    <ExtLink
-                      href="https://jetkvm.com/docs/networking/local-access#reset-password"
-                      className="hover:underline"
-                    >
-                      Forgot password?
-                    </ExtLink>
-                  </div>
-                </Form>
-              </Fieldset>
-            </div>
-          </div>
-        </Container>
-      </div>
-    </>
+            }
+          />
+          <Button
+            size="LG"
+            theme="primary"
+            fullWidth
+            textAlign="center"
+            type="submit"
+            text={m.log_in()}
+          />
+        </Form>
+      </Fieldset>
+    </FlowPage>
   );
 }
 

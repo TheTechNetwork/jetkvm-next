@@ -1,134 +1,79 @@
+import { useState } from "react";
 import {
-  ActionFunctionArgs,
-  Form,
-  LoaderFunctionArgs,
+  Navigate,
   redirect,
   useActionData,
-  useLoaderData,
-} from "react-router-dom";
-import { Button, LinkButton } from "@components/Button";
-import { ChevronLeftIcon } from "@heroicons/react/16/solid";
-import Card from "@components/Card";
-import { CardHeader } from "@components/CardHeader";
-import { InputFieldWithLabel } from "@components/InputField";
-import DashboardNavbar from "@components/Header";
-import { User } from "@/hooks/stores";
-import { checkAuth } from "@/main";
-import Fieldset from "@components/Fieldset";
-import api from "../api";
+  useNavigate,
+  useNavigation,
+  useOutletContext,
+  useParams,
+  useSubmit,
+} from "react-router";
+import type { ActionFunction, ActionFunctionArgs } from "react-router";
 
-interface LoaderData {
-  device: { id: string; name: string; user: { googleId: string } };
-  user: User;
-}
+import api from "@/api";
+import { CLOUD_API } from "@/ui.config";
+import { ConfirmDialog } from "@components/ConfirmDialog";
+import InputField from "@components/InputField";
+import { m } from "@localizations/messages";
+import type { CloudDevice } from "@routes/devices";
 
-const action = async ({ params, request }: ActionFunctionArgs) => {
+const action: ActionFunction = async ({ params, request }: ActionFunctionArgs) => {
   const { id } = params;
   const { name } = Object.fromEntries(await request.formData());
 
   if (!name || name === "") {
-    return { message: "Please specify a name" };
+    return { message: m.rename_device_no_name() };
   }
 
   try {
-    const res = await api.PUT(`${import.meta.env.VITE_CLOUD_API}/devices/${id}`, {
+    const res = await api.PUT(`${CLOUD_API}/devices/${id}`, {
       name,
     });
     if (!res.ok) {
-      return { message: "There was an error renaming your device. Please try again." };
+      return { message: m.rename_device_error({ error: res.statusText }) };
     }
   } catch (e) {
-    return { message: "There was an error renaming your device. Please try again." };
+    console.error(e);
+    return { message: m.rename_device_error({ error: String(e) }) };
   }
 
   return redirect("/devices");
 };
 
-const loader = async ({ params }: LoaderFunctionArgs) => {
-  const user = await checkAuth();
-  const { id } = params;
-
-  try {
-    const res = await fetch(`${import.meta.env.VITE_CLOUD_API}/devices/${id}`, {
-      method: "GET",
-      credentials: "include",
-      mode: "cors",
-    });
-
-    const { device } = (await res.json()) as {
-      device: { id: string; name: string; user: { googleId: string } };
-    };
-
-    return { device, user };
-  } catch (e) {
-    console.error(e);
-    return { devices: [] };
-  }
-};
-
 export default function DeviceIdRename() {
-  const { device, user } = useLoaderData() as LoaderData;
-  const error = useActionData() as { message: string };
+  const { id } = useParams();
+  const device = useOutletContext<CloudDevice[]>().find(candidate => candidate.id === id);
+  const error = useActionData() as { message: string } | undefined;
+  const navigation = useNavigation();
+  const navigate = useNavigate();
+  const submit = useSubmit();
+  const [name, setName] = useState(device?.name ?? "");
+
+  if (!device) return <Navigate to="/devices" replace />;
 
   return (
-    <div className="grid min-h-screen grid-rows-layout">
-      <DashboardNavbar
-        isLoggedIn={!!user}
-        primaryLinks={[{ title: "Cloud Devices", to: "/devices" }]}
-        userEmail={user?.email}
-        picture={user?.picture}
+    <ConfirmDialog
+      open
+      onClose={() => navigate("/devices")}
+      title={m.rename_device_headline({ name: device.name || device.id })}
+      confirmText={m.rename_device()}
+      isConfirming={navigation.state !== "idle"}
+      onConfirm={() => submit({ name }, { method: "POST" })}
+    >
+      <InputField
+        aria-label={m.rename_device_new_name_label()}
+        type="text"
+        size="SM"
+        autoFocus
+        data-1p-ignore
+        value={name}
+        onChange={event => setName(event.target.value)}
+        onFocus={event => event.target.select()}
+        error={error?.message}
       />
-
-      <div className="w-full h-full">
-        <div className="mt-4">
-          <div className="w-full h-full px-4 mx-auto space-y-6 sm:max-w-6xl sm:px-8 md:max-w-7xl md:px-12 lg:max-w-8xl">
-            <div className="space-y-4">
-              <LinkButton
-                size="SM"
-                theme="blank"
-                LeadingIcon={ChevronLeftIcon}
-                text="Back to Devices"
-                to="/devices"
-              />
-              <Card className="max-w-3xl p-6">
-                <div className="space-y-4">
-                  <CardHeader
-                    headline={`Rename ${device.name || device.id}`}
-                    description="Properly name your device to easily identify it."
-                  />
-
-                  <Fieldset>
-                    <Form method="POST" className="max-w-sm space-y-4">
-                      <div className="relative group">
-                        <InputFieldWithLabel
-                          label="New device name"
-                          type="text"
-                          name="name"
-                          placeholder="Plex Media Server"
-                          size="MD"
-                          autoFocus
-                          error={error?.message.toString()}
-                        />
-                      </div>
-
-                      <Button
-                        size="MD"
-                        theme="primary"
-                        type="submit"
-                        text="Rename Device"
-                        textAlign="center"
-                      />
-                    </Form>
-                  </Fieldset>
-                </div>
-              </Card>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
+    </ConfirmDialog>
   );
 }
 
-DeviceIdRename.loader = loader;
 DeviceIdRename.action = action;

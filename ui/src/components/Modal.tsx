@@ -1,38 +1,52 @@
-import React from "react";
 import { Dialog, DialogBackdrop, DialogPanel } from "@headlessui/react";
+import React from "react";
+
 import { cx } from "@/cva.config";
 
-export default function Modal({
+const Modal = React.memo(function Modal({
   children,
-  className,
   open,
   onClose,
+  placement = "top",
 }: {
   children: React.ReactNode;
-  className?: string;
   open: boolean;
   onClose: () => void;
+  placement?: "top" | "center" | "fill";
 }) {
   return (
-    <Dialog open={open} onClose={onClose} className="relative z-10">
+    <Dialog open={open} onClose={onClose} className="relative z-20">
       <DialogBackdrop
         transition
-        className="fixed inset-0 bg-gray-500/75 dark:bg-slate-900/90 transition-opacity data-[closed]:opacity-0 data-[enter]:duration-300 data-[leave]:duration-200 data-[enter]:ease-out data-[leave]:ease-in"
+        className="fixed inset-0 bg-slate-950/35 transition-opacity data-closed:opacity-0 data-enter:duration-200 data-enter:ease-out data-leave:duration-150 data-leave:ease-in motion-reduce:transition-none dark:bg-black/60"
       />
-
-      <div className="fixed inset-0 z-10 w-screen overflow-y-auto">
-        <div className="flex items-end justify-center min-h-full p-4 text-center sm:items-center sm:p-0">
+      <div
+        className={cx(
+          "fixed inset-0 z-20 w-screen",
+          placement === "fill" ? "overflow-hidden" : "overflow-y-auto",
+        )}
+        style={placement === "fill" ? undefined : { scrollbarGutter: "stable" }}
+      >
+        {/* TODO: This doesn't work well with other-sessions */}
+        <div
+          className={cx(
+            "flex justify-center text-center",
+            placement === "fill" && "h-dvh items-stretch md:items-center md:p-8",
+            placement === "center" && "min-h-full items-end p-4 md:items-center",
+            placement === "top" && "min-h-full items-end p-4 md:items-baseline",
+          )}
+        >
           <DialogPanel
             transition
             className={cx(
-              "pointer-events-none relative w-full sm:my-8",
-              "transform transition-all data-[closed]:translate-y-8 data-[closed]:opacity-0 data-[enter]:duration-300 data-[leave]:duration-300 data-[enter]:ease-out data-[leave]:ease-in",
-              className,
+              "pointer-events-none relative w-full",
+              placement === "top" && "md:my-8 md:mt-[10vh]!",
+              "transition-[opacity,scale,translate] data-closed:opacity-0 data-enter:duration-200 data-enter:ease-[cubic-bezier(0.23,1,0.32,1)] data-leave:duration-150 data-leave:ease-in motion-reduce:transition-none max-md:data-closed:translate-y-3 md:data-closed:scale-[0.97]",
             )}
           >
-            <div className="inline-block w-full text-left pointer-events-auto">
+            <div className="pointer-events-auto inline-block w-full text-left">
               <div className="flex justify-center" onClick={onClose}>
-                <div className="w-full pointer-events-none" onClick={e => e.stopPropagation()}>
+                <div className="pointer-events-none w-full" onClick={e => e.stopPropagation()}>
                   {children}
                 </div>
               </div>
@@ -42,4 +56,6 @@ export default function Modal({
       </div>
     </Dialog>
   );
-}
+});
+
+export default Modal;

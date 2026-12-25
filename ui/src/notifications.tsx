@@ -1,8 +1,10 @@
-import toast, { Toast, Toaster, useToasterStore } from "react-hot-toast";
+import { CheckCircleIcon } from "@phosphor-icons/react/CheckCircle";
+import { XCircleIcon } from "@phosphor-icons/react/XCircle";
 import React, { useEffect } from "react";
-import Card from "@/components/Card";
+import toast, { Toast, Toaster, useToasterStore } from "react-hot-toast";
 
-import { CheckCircleIcon, XCircleIcon } from "@heroicons/react/20/solid";
+import { Panel } from "@components/Card";
+import usePhoneLayout from "@hooks/usePhoneLayout";
 
 interface NotificationOptions {
   duration?: number;
@@ -18,24 +20,24 @@ const ToastContent = ({
   message: string;
   t: Toast;
 }) => (
-  <Card
+  <Panel
     className={`${
       t.visible ? "animate-enter" : "animate-leave"
-    } pointer-events-auto z-30 w-full max-w-sm !shadow-xl`}
+    } pointer-events-auto z-30 w-full max-w-sm rounded-lg`}
   >
-    <div className="flex items-center gap-x-2 p-2.5 px-2">
+    <div className="flex items-center gap-x-2 py-2.5 pr-3.5 pl-2.5">
       {icon}
-      <p className="text-[14px] font-medium text-gray-900 dark:text-gray-100">{message}</p>
+      <p className="text-[13px] leading-5 font-medium text-ink">{message}</p>
     </div>
-  </Card>
+  </Panel>
 );
 
 const notifications = {
   success: (message: string, options?: NotificationOptions) => {
     return toast.custom(
-      t => (
+      (t: Toast) => (
         <ToastContent
-          icon={<CheckCircleIcon className="w-5 h-5 text-green-500 dark:text-green-400" />}
+          icon={<CheckCircleIcon weight="fill" className="size-5 shrink-0 text-green-600" />}
           message={message}
           t={t}
         />
@@ -46,9 +48,9 @@ const notifications = {
 
   error: (message: string, options?: NotificationOptions) => {
     return toast.custom(
-      t => (
+      (t: Toast) => (
         <ToastContent
-          icon={<XCircleIcon className="w-5 h-5 text-red-500 dark:text-red-400" />}
+          icon={<XCircleIcon weight="fill" className="size-5 shrink-0 text-red-500" />}
           message={message}
           t={t}
         />
@@ -63,9 +65,9 @@ function useMaxToasts(max: number) {
 
   useEffect(() => {
     toasts
-      .filter(t => t.visible) // Only consider visible toasts
-      .filter((_, i) => i >= max) // Is toast index over limit?
-      .forEach(t => toast.dismiss(t.id)); // Dismiss – Use toast.remove(t.id) for no exit animation
+      .filter((t: Toast) => t.visible) // Only consider visible toasts
+      .filter((_: Toast, i: number) => i >= max) // Is toast index over limit?
+      .forEach((t: Toast) => toast.dismiss(t.id)); // Dismiss – Use toast.remove(t.id) for no exit animation
   }, [toasts, max]);
 }
 
@@ -76,8 +78,9 @@ export function Notifications({
   max?: number;
 }) {
   useMaxToasts(max);
+  const isPhone = usePhoneLayout();
 
-  return <Toaster {...props} />;
+  return <Toaster containerStyle={isPhone ? { top: 62 } : undefined} {...props} />;
 }
 
 // eslint-disable-next-line react-refresh/only-export-components

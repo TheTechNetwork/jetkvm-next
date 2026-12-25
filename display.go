@@ -1,106 +1,251 @@
 package kvm
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/jetkvm/kvm/internal/sync"
+
+	"github.com/prometheus/common/version"
 )
 
-var currentScreen = "ui_Boot_Screen"
-var backlightState = 0 // 0 - NORMAL, 1 - DIMMED, 2 - OFF
-
 var (
-	dimTicker *time.Ticker
-	offTicker *time.Ticker
+	backlightLock      sync.Mutex
+	backlightLevel     = -1
+	backlightRefused   = -1
+	backlightWokeAt    time.Time
+	backlightTouched   bool
+	backlightTouchedAt time.Time
+	backlightWindows   displayWindows
 )
 
 const (
-	touchscreenDevice     string = "/dev/input/event1"
 	backlightControlClass string = "/sys/class/backlight/backlight/brightness"
 )
 
-func switchToScreen(screen string) {
-	_, err := CallCtrlAction("lv_scr_load", map[string]interface{}{"obj": screen})
-	if err != nil {
-		log.Printf("failed to switch to screen %s: %v", screen, err)
+func switchToMainScreen() {
+	if networkManager == nil {
+		nativeInstance.SwitchToScreenIfDifferent("no_network_screen")
 		return
 	}
-	currentScreen = screen
-}
 
-var displayedTexts = make(map[string]string)
-
-func updateLabelIfChanged(objName string, newText string) {
-	if newText != "" && newText != displayedTexts[objName] {
-		_, _ = CallCtrlAction("lv_label_set_text", map[string]interface{}{"obj": objName, "text": newText})
-		displayedTexts[objName] = newText
+	if networkManager.IsUp() {
+		nativeInstance.SwitchToScreenIfDifferent("home_screen")
+	} else {
+		nativeInstance.SwitchToScreenIfDifferent("no_network_screen")
 	}
 }
 
-func switchToScreenIfDifferent(screenName string) {
-	fmt.Println("switching screen from", currentScreen, screenName)
-	if currentScreen != screenName {
-		switchToScreen(screenName)
+func updateDisplayUsbState() {
+	if usbState == "configured" {
+		nativeInstance.UpdateLabelIfChanged("usb_status_label", "Connected")
+		_, _ = nativeInstance.UIObjAddState("usb_status_label", "LV_STATE_CHECKED")
+	} else {
+		nativeInstance.UpdateLabelIfChanged("usb_status_label", "Disconnected")
+		_, _ = nativeInstance.UIObjClearState("usb_status_label", "LV_STATE_CHECKED")
 	}
 }
 
 func updateDisplay() {
-	updateLabelIfChanged("ui_Home_Content_Ip", networkState.IPv4)
-	if usbState == "configured" {
-		updateLabelIfChanged("ui_Home_Footer_Usb_Status_Label", "Connected")
-		_, _ = CallCtrlAction("lv_obj_set_state", map[string]interface{}{"obj": "ui_Home_Footer_Usb_Status_Label", "state": "LV_STATE_DEFAULT"})
-	} else {
-		updateLabelIfChanged("ui_Home_Footer_Usb_Status_Label", "Disconnected")
-		_, _ = CallCtrlAction("lv_obj_set_state", map[string]interface{}{"obj": "ui_Home_Footer_Usb_Status_Label", "state": "LV_STATE_USER_2"})
+	if networkManager != nil {
+		nativeInstance.UpdateLabelIfChanged("home_info_ipv4_addr", networkManager.IPv4String())
+		nativeInstance.UpdateLabelAndChangeVisibility("home_info_ipv6_addr", networkManager.IPv6String())
+		nativeInstance.UpdateLabelIfChanged("home_info_mac_addr", networkManager.MACString())
 	}
+
+	_, _ = nativeInstance.UIObjHide("menu_btn_network")
+	_, _ = nativeInstance.UIObjHide("menu_btn_access")
+	updateLocalAccessDisplayEntry()
+
+	_, _ = nativeInstance.UIObjHide("menu_btn_dhcp_client")
+
+	updateDisplayUsbState()
+
 	if lastVideoState.Ready {
-		updateLabelIfChanged("ui_Home_Footer_Hdmi_Status_Label", "Connected")
-		_, _ = CallCtrlAction("lv_obj_set_state", map[string]interface{}{"obj": "ui_Home_Footer_Hdmi_Status_Label", "state": "LV_STATE_DEFAULT"})
+		nativeInstance.UpdateLabelIfChanged("hdmi_status_label", "Connected")
+		_, _ = nativeInstance.UIObjAddState("hdmi_status_label", "LV_STATE_CHECKED")
 	} else {
-		updateLabelIfChanged("ui_Home_Footer_Hdmi_Status_Label", "Disconnected")
-		_, _ = CallCtrlAction("lv_obj_set_state", map[string]interface{}{"obj": "ui_Home_Footer_Hdmi_Status_Label", "state": "LV_STATE_USER_2"})
+		nativeInstance.UpdateLabelIfChanged("hdmi_status_label", "Disconnected")
+		_, _ = nativeInstance.UIObjClearState("hdmi_status_label", "LV_STATE_CHECKED")
 	}
-	updateLabelIfChanged("ui_Home_Header_Cloud_Status_Label", fmt.Sprintf("%d active", actionSessions))
-	if networkState.Up {
-		switchToScreenIfDifferent("ui_Home_Screen")
+	nativeInstance.UpdateLabelIfChanged("cloud_status_label", fmt.Sprintf("%d active", actionSessions))
+
+	if networkManager != nil && networkManager.IsUp() {
+		nativeInstance.UISetVar("main_screen", "home_screen")
+		nativeInstance.SwitchToScreenIf("home_screen", []string{"no_network_screen", "boot_screen"})
 	} else {
-		switchToScreenIfDifferent("ui_No_Network_Screen")
+		nativeInstance.UISetVar("main_screen", "no_network_screen")
+		nativeInstance.SwitchToScreenIf("no_network_screen", []string{"home_screen", "boot_screen"})
+	}
+
+	if cloudConnectionState == CloudConnectionStateNotConfigured {
+		_, _ = nativeInstance.UIObjHide("cloud_status_icon")
+	} else {
+		_, _ = nativeInstance.UIObjShow("cloud_status_icon")
+	}
+
+	switch cloudConnectionState {
+	case CloudConnectionStateDisconnected:
+		_, _ = nativeInstance.UIObjSetImageSrc("cloud_status_icon", "cloud_disconnected")
+		stopCloudBlink()
+	case CloudConnectionStateConnecting:
+		_, _ = nativeInstance.UIObjSetImageSrc("cloud_status_icon", "cloud")
+		restartCloudBlink()
+	case CloudConnectionStateConnected:
+		_, _ = nativeInstance.UIObjSetImageSrc("cloud_status_icon", "cloud")
+		stopCloudBlink()
 	}
 }
 
-var displayInited = false
+const (
+	cloudBlinkInterval = 2 * time.Second
+	cloudBlinkDuration = 1 * time.Second
+)
 
-func requestDisplayUpdate() {
+var (
+	cloudBlinkTicker *time.Ticker
+	cloudBlinkCancel context.CancelFunc
+	cloudBlinkLock   = sync.Mutex{}
+)
+
+func doCloudBlink(ctx context.Context) {
+	for range cloudBlinkTicker.C {
+		if cloudConnectionState != CloudConnectionStateConnecting {
+			continue
+		}
+
+		_, _ = nativeInstance.UIObjFadeOut("ui_Home_Header_Cloud_Status_Icon", uint32(cloudBlinkDuration.Milliseconds()))
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(cloudBlinkDuration):
+		}
+
+		_, _ = nativeInstance.UIObjFadeIn("ui_Home_Header_Cloud_Status_Icon", uint32(cloudBlinkDuration.Milliseconds()))
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(cloudBlinkDuration):
+		}
+	}
+}
+
+func restartCloudBlink() {
+	stopCloudBlink()
+	startCloudBlink()
+}
+
+func startCloudBlink() {
+	cloudBlinkLock.Lock()
+	defer cloudBlinkLock.Unlock()
+
+	if cloudBlinkTicker == nil {
+		cloudBlinkTicker = time.NewTicker(cloudBlinkInterval)
+	} else {
+		cloudBlinkTicker.Reset(cloudBlinkInterval)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cloudBlinkCancel = cancel
+
+	go doCloudBlink(ctx)
+}
+
+func stopCloudBlink() {
+	cloudBlinkLock.Lock()
+	defer cloudBlinkLock.Unlock()
+
+	if cloudBlinkCancel != nil {
+		cloudBlinkCancel()
+		cloudBlinkCancel = nil
+	}
+
+	if cloudBlinkTicker != nil {
+		cloudBlinkTicker.Stop()
+	}
+}
+
+var (
+	displayInited     = false
+	displayUpdateLock = sync.Mutex{}
+	waitDisplayUpdate = sync.Mutex{}
+)
+
+func requestDisplayUpdate(shouldWakeDisplay bool, reason string) {
+	displayUpdateLock.Lock()
+	defer displayUpdateLock.Unlock()
+
 	if !displayInited {
-		fmt.Println("display not inited, skipping updates")
+		displayLogger.Info().Msg("display not inited, skipping updates")
 		return
 	}
 	go func() {
-		wakeDisplay(false)
-		fmt.Println("display updating........................")
-		//TODO: only run once regardless how many pending updates
+		if shouldWakeDisplay {
+			noticeDisplay(reason)
+		}
+		displayLogger.Debug().Msg("display updating")
+		// TODO: only run once regardless how many pending updates
 		updateDisplay()
 	}()
 }
 
+func waitCtrlAndRequestDisplayUpdate(shouldWakeDisplay bool, reason string) {
+	waitDisplayUpdate.Lock()
+	defer waitDisplayUpdate.Unlock()
+
+	requestDisplayUpdate(shouldWakeDisplay, reason)
+}
+
 func updateStaticContents() {
 	//contents that never change
-	updateLabelIfChanged("ui_Home_Content_Mac", networkState.MAC)
-	systemVersion, appVersion, err := GetLocalVersion()
-	if err == nil {
-		updateLabelIfChanged("ui_About_Content_Operating_System_Version_ContentLabel", systemVersion.String())
-		updateLabelIfChanged("ui_About_Content_App_Version_Content_Label", appVersion.String())
+	if networkManager != nil {
+		nativeInstance.UpdateLabelIfChanged("home_info_mac_addr", networkManager.MACString())
 	}
 
-	updateLabelIfChanged("ui_Status_Content_Device_Id_Content_Label", GetDeviceID())
+	// get cpu info
+	if cpuInfo, err := os.ReadFile("/proc/cpuinfo"); err == nil {
+		// get the line starting with "Serial"
+		for line := range strings.SplitSeq(string(cpuInfo), "\n") {
+			if strings.HasPrefix(line, "Serial") {
+				serial := strings.SplitN(line, ":", 2)[1]
+				nativeInstance.UpdateLabelAndChangeVisibility("cpu_serial", strings.TrimSpace(serial))
+				break
+			}
+		}
+	}
+
+	// get kernel version
+	if kernelVersion, err := os.ReadFile("/proc/version"); err == nil {
+		kernelVersion := strings.TrimPrefix(string(kernelVersion), "Linux version ")
+		kernelVersion = strings.SplitN(kernelVersion, " ", 2)[0]
+		nativeInstance.UpdateLabelAndChangeVisibility("kernel_version", kernelVersion)
+	}
+
+	nativeInstance.UpdateLabelAndChangeVisibility("build_branch", version.Branch)
+	nativeInstance.UpdateLabelAndChangeVisibility("build_date", version.BuildDate)
+	nativeInstance.UpdateLabelAndChangeVisibility("golang_version", version.GoVersion)
+
+	nativeInstance.UpdateLabelAndChangeVisibility("device_id", GetDeviceID())
+}
+
+// configureDisplayOnNativeRestart is called when the native process restarts
+// it ensures the display is configured correctly after the restart
+func configureDisplayOnNativeRestart() {
+	displayLogger.Info().Msg("native restarted, configuring display")
+	updateStaticContents()
+	requestDisplayUpdate(true, "native_restart")
 }
 
 // setDisplayBrightness sets /sys/class/backlight/backlight/brightness to alter
 // the backlight brightness of the JetKVM hardware's display.
-func setDisplayBrightness(brightness int) error {
+func setDisplayBrightness(brightness int, reason string) error {
 	// NOTE: The actual maximum value for this is 255, but out-of-the-box, the value is set to 64.
 	// The maximum set here is set to 100 to reduce the risk of drawing too much power (and besides, 255 is very bright!).
 	if brightness > 100 || brightness < 0 {
@@ -119,147 +264,111 @@ func setDisplayBrightness(brightness int) error {
 		return err
 	}
 
-	fmt.Printf("display: set brightness to %v\n", brightness)
+	displayLogger.Info().Int("brightness", brightness).Str("reason", reason).Msg("set brightness")
 	return nil
 }
 
-// tick_displayDim() is called when when dim ticker expires, it simply reduces the brightness
-// of the display by half of the max brightness.
-func tick_displayDim() {
-	err := setDisplayBrightness(config.DisplayMaxBrightness / 2)
-	if err != nil {
-		fmt.Printf("display: failed to dim display: %s\n", err)
-	}
+var writeBacklight = setDisplayBrightness
 
-	dimTicker.Stop()
-
-	backlightState = 1
+var displayClockSynced = func() bool {
+	return timeSync != nil && timeSync.IsSyncSuccess()
 }
 
-// tick_displayOff() is called when the off ticker expires, it turns off the display
-// by setting the brightness to zero.
-func tick_displayOff() {
-	err := setDisplayBrightness(0)
-	if err != nil {
-		fmt.Printf("display: failed to turn off display: %s\n", err)
+func backlightWindowsNow(now time.Time) (inDim, inOff bool) {
+	if !displayClockSynced() {
+		return false, false
 	}
-
-	offTicker.Stop()
-
-	backlightState = 2
+	return backlightWindows.at(now)
 }
 
-// wakeDisplay sets the display brightness back to config.DisplayMaxBrightness and stores the time the display
-// last woke, ready for displayTimeoutTick to put the display back in the dim/off states.
-// Set force to true to skip the backlight state check, this should be done if altering the tickers.
-func wakeDisplay(force bool) {
-	if backlightState == 0 && !force {
+func updateBacklightLocked(now time.Time, reason string) {
+	settings := BacklightSettings{
+		MaxBrightness: config.DisplayMaxBrightness,
+		DimAfter:      config.DisplayDimAfterSec,
+		OffAfter:      config.DisplayOffAfterSec,
+	}
+	inDim, inOff := backlightWindowsNow(now)
+	level := scheduledBrightness(settings, inDim, inOff, now.Sub(backlightWokeAt), backlightTouched, now.Sub(backlightTouchedAt))
+	if level == backlightLevel {
 		return
 	}
-
-	// Don't try to wake up if the display is turned off.
-	if config.DisplayMaxBrightness == 0 {
-		return
-	}
-
-	err := setDisplayBrightness(config.DisplayMaxBrightness)
-	if err != nil {
-		fmt.Printf("display wake failed, %s\n", err)
-	}
-
-	if config.DisplayDimAfterSec != 0 {
-		dimTicker.Reset(time.Duration(config.DisplayDimAfterSec) * time.Second)
-	}
-
-	if config.DisplayOffAfterSec != 0 {
-		offTicker.Reset(time.Duration(config.DisplayOffAfterSec) * time.Second)
-	}
-	backlightState = 0
-}
-
-// watchTsEvents monitors the touchscreen for events and simply calls wakeDisplay() to ensure the
-// touchscreen interface still works even with LCD dimming/off.
-// TODO: This is quite a hack, really we should be getting an event from jetkvm_native, or the whole display backlight
-// control should be hoisted up to jetkvm_native.
-func watchTsEvents() {
-	ts, err := os.OpenFile(touchscreenDevice, os.O_RDONLY, 0666)
-	if err != nil {
-		fmt.Printf("display: failed to open touchscreen device: %s\n", err)
-		return
-	}
-
-	defer ts.Close()
-
-	// This buffer is set to 24 bytes as that's the normal size of events on /dev/input
-	// Reference: https://www.kernel.org/doc/Documentation/input/input.txt
-	// This could potentially be set higher, to require multiple events to wake the display.
-	buf := make([]byte, 24)
-	for {
-		_, err := ts.Read(buf)
-		if err != nil {
-			fmt.Printf("display: failed to read from touchscreen device: %s\n", err)
-			return
+	if err := writeBacklight(level, reason); err != nil {
+		if backlightRefused != level {
+			displayLogger.Warn().Err(err).Int("brightness", level).Msg("failed to set display brightness")
 		}
-
-		wakeDisplay(false)
+		backlightRefused = level
+		return
 	}
+	backlightLevel = level
+	backlightRefused = -1
 }
 
-// startBacklightTickers starts the two tickers for dimming and switching off the display
-// if they're not already set. This is done separately to the init routine as the "never dim"
-// option has the value set to zero, but time.NewTicker only accept positive values.
-func startBacklightTickers() {
-	LoadConfig()
-	// Don't start the tickers if the display is switched off.
-	// Set the display to off if that's the case.
-	if config.DisplayMaxBrightness == 0 {
-		setDisplayBrightness(0)
+func wakeDisplay(reason string) {
+	backlightLock.Lock()
+	defer backlightLock.Unlock()
+
+	now := time.Now()
+	backlightWokeAt = now
+	backlightTouchedAt = now
+	backlightTouched = true
+	updateBacklightLocked(now, reason)
+}
+
+func noticeDisplay(reason string) {
+	backlightLock.Lock()
+	defer backlightLock.Unlock()
+
+	if backlightLevel == config.DisplayMaxBrightness {
 		return
 	}
 
-	if dimTicker == nil && config.DisplayDimAfterSec != 0 {
-		fmt.Printf("display: dim_ticker has started\n")
-		dimTicker = time.NewTicker(time.Duration(config.DisplayDimAfterSec) * time.Second)
-		defer dimTicker.Stop()
-
-		go func() {
-			for {
-				select {
-				case <-dimTicker.C:
-					tick_displayDim()
-				}
-			}
-		}()
+	now := time.Now()
+	if inDim, inOff := backlightWindowsNow(now); inDim || inOff {
+		return
 	}
-
-	if offTicker == nil && config.DisplayOffAfterSec != 0 {
-		fmt.Printf("display: off_ticker has started\n")
-		offTicker = time.NewTicker(time.Duration(config.DisplayOffAfterSec) * time.Second)
-		defer offTicker.Stop()
-
-		go func() {
-			for {
-				select {
-				case <-offTicker.C:
-					tick_displayOff()
-				}
-			}
-		}()
-	}
+	backlightWokeAt = now
+	updateBacklightLocked(now, reason)
 }
 
-func init() {
+func setBacklightWindows(windows displayWindows) {
+	backlightLock.Lock()
+	defer backlightLock.Unlock()
+
+	backlightWindows = windows
+	updateBacklightLocked(time.Now(), "display_schedule_changed")
+}
+
+func startBacklight() {
+	windows, err := config.DisplaySchedule.windows()
+	if err != nil {
+		displayLogger.Warn().Err(err).Msg("stored display schedule is not usable, no window is set")
+	}
+
+	backlightLock.Lock()
+	backlightWindows = windows
+	backlightWokeAt = time.Now()
+	backlightLock.Unlock()
+
 	go func() {
-		waitCtrlClientConnected()
-		fmt.Println("setting initial display contents")
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for now := range ticker.C {
+			backlightLock.Lock()
+			updateBacklightLocked(now, "backlight_timer")
+			backlightLock.Unlock()
+		}
+	}()
+}
+
+func initDisplay() {
+	go func() {
+		displayLogger.Info().Msg("setting initial display contents")
 		time.Sleep(500 * time.Millisecond)
 		updateStaticContents()
+		updateDisplayUsbState()
 		displayInited = true
-		fmt.Println("display inited")
-		startBacklightTickers()
-		wakeDisplay(true)
-		requestDisplayUpdate()
+		displayLogger.Info().Msg("display inited")
+		startBacklight()
+		requestDisplayUpdate(true, "init_display")
 	}()
-
-	go watchTsEvents()
 }
