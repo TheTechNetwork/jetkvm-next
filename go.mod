@@ -21,7 +21,7 @@ require (
 	github.com/google/nftables v0.3.0
 	github.com/google/uuid v1.6.0
 	github.com/guregu/null/v6 v6.0.0
-	github.com/gwatts/rootcerts v0.0.0-20261023005650-8a3e0a514d7e
+	github.com/gwatts/rootcerts v0.0.0-20261201185426-76cd0c1a2e51
 	github.com/mdlayher/ndp v1.1.0
 	github.com/mdlayher/netlink v1.7.3-0.20250113171957-fbb4dce95f42
 	github.com/netbirdio/netbird v0.85.1
