@@ -1,52 +1,37 @@
-import Card from "@components/Card";
-import { PlusCircleIcon } from "@heroicons/react/16/solid";
-import { LuPlus } from "react-icons/lu";
-import { Button } from "../../Button";
+import { PlusIcon } from "@phosphor-icons/react/Plus";
+import { PlusCircleIcon } from "@phosphor-icons/react/PlusCircle";
+
+import { Button } from "@components/Button";
+import { m } from "@localizations/messages.js";
 
 export default function EmptyStateCard({
-  onCancelWakeOnLanModal,
+  onClose,
   setShowAddForm,
 }: {
-  onCancelWakeOnLanModal: () => void;
+  onClose: () => void;
   setShowAddForm: (show: boolean) => void;
 }) {
   return (
     <div className="space-y-4 select-none">
-      <Card className="opacity-0 animate-fadeIn">
-        <div className="flex items-center justify-center py-8 text-center">
-          <div className="space-y-3">
-            <div className="space-y-1">
-              <div className="inline-block">
-                <Card>
-                  <div className="p-1">
-                    <PlusCircleIcon className="w-4 h-4 text-blue-700 shrink-0 dark:text-white" />
-                  </div>
-                </Card>
-              </div>
-              <h3 className="text-sm font-semibold leading-none text-black dark:text-white">
-                No devices added
-              </h3>
-              <p className="text-xs leading-none text-slate-700 dark:text-slate-300">
-                Add a device to start using Wake-on-LAN
-              </p>
-            </div>
-          </div>
+      <div className="flex flex-col items-center gap-y-3 rounded-xl bg-surface px-6 py-8 text-center">
+        <PlusCircleIcon className="size-6 text-ink-faint" />
+        <div className="space-y-0.5">
+          <h3 className="text-[13px] leading-5 font-medium text-ink">
+            {m.wake_on_lan_empty_no_devices_added()}
+          </h3>
+          <p className="text-[12.5px] leading-[18px] text-ink-muted">
+            {m.wake_on_lan_empty_add_device_to_start()}
+          </p>
         </div>
-      </Card>
-      <div
-        className="flex items-center justify-end space-x-2 opacity-0 animate-fadeIn"
-        style={{
-          animationDuration: "0.7s",
-          animationDelay: "0.2s",
-        }}
-      >
-        <Button size="SM" theme="blank" text="Close" onClick={onCancelWakeOnLanModal} />
+      </div>
+      <div className="flex items-center justify-end gap-x-2">
+        <Button size="SM" theme="light" text={m.close()} onClick={onClose} />
         <Button
           size="SM"
           theme="primary"
-          text="Add New Device"
+          text={m.wake_on_lan_empty_add_new_device()}
           onClick={() => setShowAddForm(true)}
-          LeadingIcon={LuPlus}
+          LeadingIcon={PlusIcon}
         />
       </div>
     </div>

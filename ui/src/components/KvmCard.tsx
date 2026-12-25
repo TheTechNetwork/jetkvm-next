@@ -1,9 +1,22 @@
-import { Button, LinkButton } from "@components/Button";
-import Card from "@components/Card";
-import { MdConnectWithoutContact } from "react-icons/md";
 import { Menu, MenuButton, MenuItem, MenuItems } from "@headlessui/react";
-import { Link } from "react-router-dom";
-import { LuEllipsisVertical } from "react-icons/lu";
+import { ArrowRightIcon } from "@phosphor-icons/react/ArrowRight";
+import { DotsThreeIcon } from "@phosphor-icons/react/DotsThree";
+import { useMemo } from "react";
+import { Link } from "react-router";
+
+import { cx } from "@/cva.config";
+import { buildCloudUrl } from "@/utils";
+import DeviceImage from "@assets/jetkvm-device-still.webp";
+import { Button, LinkButton } from "@components/Button";
+import { FluidHighlight } from "@components/FluidHighlight";
+import { m } from "@localizations/messages.js";
+
+const menuItem =
+  "relative block rounded-md px-2 py-1.5 text-[13px] leading-5 font-medium outline-none select-none";
+
+function MoreIcon({ className }: { className?: string }) {
+  return <DotsThreeIcon weight="bold" className={cx(className, "size-4")} />;
+}
 
 function getRelativeTimeString(date: Date | number, lang = navigator.language): string {
   // Allow dates or times to be passed
@@ -12,7 +25,7 @@ function getRelativeTimeString(date: Date | number, lang = navigator.language): 
   // Get the amount of seconds between the given date and now
   const deltaSeconds = Math.round((timeMs - Date.now()) / 1000);
 
-  // Array reprsenting one minute, hour, day, week, month, etc in seconds
+  // Array representing one minute, hour, day, week, month, etc in seconds
   const cutoffs = [60, 3600, 86400, 86400 * 7, 86400 * 30, 86400 * 365, Infinity];
 
   // Array equivalent to the above but in the string representation of the units
@@ -43,111 +56,96 @@ export default function KvmCard({
   id,
   online,
   lastSeen,
+  appVersion,
 }: {
   title: string;
   id: string;
   online: boolean;
   lastSeen: Date | null;
+  appVersion?: string;
 }) {
+  const kvmUrl = useMemo(() => buildCloudUrl(id, appVersion), [id, appVersion]);
+  const status = online
+    ? m.online()
+    : lastSeen
+      ? m.last_online({ time: getRelativeTimeString(lastSeen) })
+      : m.never_seen_online();
+
   return (
-    <Card>
-      <div className="px-5 py-5 space-y-3">
-        <div className="flex justify-between items-cente">
-          <div className="space-y-1.5">
-            <div className="text-lg font-bold leading-none text-black dark:text-white">
-              {title}
-            </div>
-
-            {online ? (
-              <div className="flex items-center gap-x-1.5">
-                <div className="h-2.5 w-2.5 rounded-full border border-green-600 bg-green-500" />
-                <div className="text-sm text-black dark:text-white">Online</div>
-              </div>
-            ) : (
-              <div className="flex items-center gap-x-1.5">
-                <div className="h-2.5 w-2.5 rounded-full border border-slate-400/60 dark:border-slate-500 bg-slate-200 dark:bg-slate-600" />
-                <div className="text-sm text-black dark:text-white">
-                  {lastSeen ? (
-                    <>Last online {getRelativeTimeString(lastSeen)}</>
-                  ) : (
-                    <>Never seen online</>
-                  )}
-                </div>
-              </div>
-            )}
+    <div className="flex flex-col justify-between gap-4 rounded-xl bg-surface p-4">
+      <div className="flex items-start gap-3">
+        <span className="grid size-10 shrink-0 place-items-center rounded-[10px] bg-column">
+          <img
+            src={DeviceImage}
+            alt=""
+            className={cx("size-9 object-contain transition", !online && "opacity-50 grayscale")}
+          />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="line-clamp-2 text-[15px] leading-5 font-semibold break-words text-ink">
+            {title}
+          </div>
+          <div className="mt-0.5 flex items-center gap-1.5 text-[13px] leading-5 text-ink-muted">
+            <span
+              className={cx(
+                "size-1.5 shrink-0 rounded-full",
+                online ? "bg-green-500" : "bg-ink-faint",
+              )}
+            />
+            <span className="truncate">{status}</span>
           </div>
         </div>
-        <div className="h-[1px] bg-slate-800/20 dark:bg-slate-300/20" />
-        <div className="flex justify-between">
-          <div>
-            {online ? (
-              <LinkButton
-                size="MD"
-                theme="light"
-                text="Connect to KVM"
-                LeadingIcon={MdConnectWithoutContact}
-                textAlign="center"
-                to={`/devices/${id}`}
-              />
-            ) : (
-              <Button
-                size="MD"
-                theme="light"
-                text="Troubleshoot Connection"
-                textAlign="center"
-              />
+        <Menu>
+          <MenuButton as={Button} theme="blank" size="XS" LeadingIcon={MoreIcon} />
+          <MenuItems
+            anchor={{ to: "bottom end", gap: 4, padding: 8 }}
+            transition
+            className={cx(
+              "z-50 w-48 origin-top-right rounded-xl bg-column p-1 shadow-panel outline-none",
+              "data-[anchor^=top]:origin-bottom-right",
+              "transition-[opacity,scale] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)]",
+              "data-closed:scale-[0.97] data-closed:opacity-0",
+              "data-leave:duration-100 data-leave:ease-out data-leave:data-closed:scale-100",
+              "motion-reduce:transition-none",
             )}
-          </div>
-          <Menu as="div" className="relative inline-block text-left">
-            <div>
-              <MenuButton
-                as={Button}
-                theme="light"
-                TrailingIcon={LuEllipsisVertical}
-                size="MD"
-              ></MenuButton>
-            </div>
-
-            <MenuItems
-              transition
-              className="data-[closed]:scale-95 data-[closed]:transform data-[closed]:opacity-0 data-[enter]:duration-100 data-[leave]:duration-75 data-[enter]:ease-out data-[leave]:ease-in"
-            >
-              <Card className="absolute right-0 z-10 w-56 px-1 mt-2 transition origin-top-right ring-1 ring-black ring-opacity-5 focus:outline-none">
-                <div className="divide-y divide-slate-800/20 dark:divide-slate-300/20">
-                  <MenuItem>
-                    <div>
-                      <div className="block w-full">
-                        <div className="flex items-center px-2 my-1 text-sm transition-colors rounded-md gap-x-2 hover:bg-slate-100 dark:hover:bg-slate-700">
-                          <Link
-                            className="block w-full py-1.5 text-black dark:text-white"
-                            to={`./${id}/rename`}
-                          >
-                            Rename
-                          </Link>
-                        </div>
-                      </div>
-                    </div>
-                  </MenuItem>
-                  <MenuItem>
-                    <div>
-                      <div className="block w-full">
-                        <div className="flex items-center px-2 my-1 text-sm transition-colors rounded-md gap-x-2 hover:bg-slate-100 dark:hover:bg-slate-700">
-                          <Link
-                            className="block w-full py-1.5 text-black dark:text-white"
-                            to={`./${id}/deregister`}
-                          >
-                            Deregister from cloud
-                          </Link>
-                        </div>
-                      </div>
-                    </div>
-                  </MenuItem>
-                </div>
-              </Card>
-            </MenuItems>
-          </Menu>
-        </div>
+          >
+            <FluidHighlight />
+            <MenuItem>
+              <Link to={`./${id}/rename`} className={cx(menuItem, "text-ink")}>
+                {m.rename_device()}
+              </Link>
+            </MenuItem>
+            <MenuItem>
+              <Link to={`./${id}/deregister`} className={cx(menuItem, "text-danger-ink")}>
+                {m.deregister_from_cloud()}
+              </Link>
+            </MenuItem>
+          </MenuItems>
+        </Menu>
       </div>
-    </Card>
+      {online ? (
+        <LinkButton
+          size="SM"
+          theme="primary"
+          fullWidth
+          text={m.connect_to_kvm()}
+          TrailingIcon={ArrowRightIcon}
+          textAlign="center"
+          reloadDocument
+          target="_self"
+          to={kvmUrl}
+        />
+      ) : (
+        <LinkButton
+          size="SM"
+          theme="light"
+          fullWidth
+          text={m.troubleshoot_connection()}
+          textAlign="center"
+          target="_blank"
+          to="https://jetkvm.com/docs/networking/remote-access"
+        />
+      )}
+    </div>
   );
 }

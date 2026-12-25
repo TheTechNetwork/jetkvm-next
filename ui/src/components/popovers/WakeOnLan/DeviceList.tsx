@@ -1,19 +1,24 @@
+import { PaperPlaneRightIcon } from "@phosphor-icons/react/PaperPlaneRight";
+import { PlusIcon } from "@phosphor-icons/react/Plus";
+import { TrashIcon } from "@phosphor-icons/react/Trash";
+import { useState } from "react";
+
 import { Button } from "@components/Button";
-import Card from "@components/Card";
 import { FieldError } from "@components/InputField";
-import { LuPlus, LuSend, LuTrash2 } from "react-icons/lu";
+import { m } from "@localizations/messages.js";
 
 export interface StoredDevice {
   name: string;
   macAddress: string;
+  broadcastIP?: string;
 }
 
 interface DeviceListProps {
   storedDevices: StoredDevice[];
   errorMessage: string | null;
-  onSendMagicPacket: (macAddress: string) => void;
+  onSendMagicPacket: (macAddress: string, broadcastIP?: string) => void;
   onDeleteDevice: (index: number) => void;
-  onCancelWakeOnLanModal: () => void;
+  onClose: () => void;
   setShowAddForm: (show: boolean) => void;
 }
 
@@ -22,62 +27,77 @@ export default function DeviceList({
   errorMessage,
   onSendMagicPacket,
   onDeleteDevice,
-  onCancelWakeOnLanModal,
+  onClose,
   setShowAddForm,
 }: DeviceListProps) {
+  const [deleteIndex, setDeleteIndex] = useState<number | null>(null);
+
   return (
     <div className="space-y-4">
-      <Card className="opacity-0 animate-fadeIn">
-        <div className="w-full divide-y divide-slate-700/30 dark:divide-slate-600/30">
+      <div className="space-y-2">
+        <div className="divide-y divide-line rounded-xl bg-surface">
           {storedDevices.map((device, index) => (
-            <div key={index} className="flex items-center justify-between p-3 gap-x-2">
-              <div className="space-y-0.5">
-                <p className="text-sm font-semibold leading-none text-slate-900 dark:text-slate-100">{device?.name}</p>
-                <p className="text-sm text-slate-600 dark:text-slate-400">
+            <div key={index} className="group flex items-center justify-between gap-x-3 px-4 py-3">
+              <div className="min-w-0 space-y-0.5">
+                <p className="truncate text-[13px] leading-5 font-medium text-ink">
+                  {device?.name}
+                </p>
+                <p className="text-[12.5px] leading-[18px] text-ink-muted tabular-nums">
                   {device.macAddress?.toLowerCase()}
                 </p>
               </div>
 
-              {errorMessage && <FieldError error={errorMessage} />}
-              <div className="flex items-center space-x-2">
-                <Button
-                  size="XS"
-                  theme="light"
-                  text="Wake"
-                  LeadingIcon={LuSend}
-                  onClick={() => onSendMagicPacket(device.macAddress)}
-                />
-                <Button
-                  size="XS"
-                  theme="danger"
-                  LeadingIcon={LuTrash2}
-                  onClick={() => onDeleteDevice(index)}
-                  aria-label="Delete device"
-                />
-              </div>
+              {deleteIndex === index ? (
+                <div className="flex shrink-0 items-center gap-x-1.5">
+                  <Button
+                    size="XS"
+                    theme="blank"
+                    text={m.cancel()}
+                    onClick={() => setDeleteIndex(null)}
+                  />
+                  <Button
+                    size="XS"
+                    theme="danger"
+                    text={m.delete()}
+                    onClick={() => {
+                      onDeleteDevice(index);
+                      setDeleteIndex(null);
+                    }}
+                  />
+                </div>
+              ) : (
+                <div className="flex shrink-0 items-center gap-x-1.5">
+                  <div className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
+                    <Button
+                      size="XS"
+                      theme="blank"
+                      LeadingIcon={TrashIcon}
+                      onClick={() => setDeleteIndex(index)}
+                      aria-label={m.wake_on_lan_device_list_delete_device()}
+                    />
+                  </div>
+                  <Button
+                    size="XS"
+                    theme="light"
+                    text={m.wake_on_lan_device_list_wake()}
+                    LeadingIcon={PaperPlaneRightIcon}
+                    onClick={() => onSendMagicPacket(device.macAddress, device.broadcastIP)}
+                  />
+                </div>
+              )}
             </div>
           ))}
         </div>
-      </Card>
-      <div
-        className="flex items-center justify-end space-x-2 opacity-0 animate-fadeIn"
-        style={{
-          animationDuration: "0.7s",
-          animationDelay: "0.2s",
-        }}
-      >
-        <Button
-          size="SM"
-          theme="blank"
-          text="Close"
-          onClick={onCancelWakeOnLanModal}
-        />
+        {errorMessage && <FieldError error={errorMessage} />}
+      </div>
+      <div className="flex items-center justify-end gap-x-2">
+        <Button size="SM" theme="light" text={m.close()} onClick={onClose} />
         <Button
           size="SM"
           theme="primary"
-          text="Add New Device"
+          text={m.wake_on_lan_device_list_add_new_device()}
           onClick={() => setShowAddForm(true)}
-          LeadingIcon={LuPlus}
+          LeadingIcon={PlusIcon}
         />
       </div>
     </div>

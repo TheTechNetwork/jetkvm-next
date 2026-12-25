@@ -1,51 +1,28 @@
 package kvm
 
 import (
-	"context"
 	"errors"
-	"log"
 	"net"
 	"os"
-	"time"
 
-	"github.com/pojntfx/go-nbd/pkg/client"
+	"github.com/jetkvm/kvm/internal/sync"
+
 	"github.com/pojntfx/go-nbd/pkg/server"
+	"github.com/rs/zerolog"
 )
 
 type remoteImageBackend struct {
 }
 
+// ReadAt must not take virtualMediaStateMutex: an unmount holds it while the
+// eject waits for the reads in progress.
 func (r remoteImageBackend) ReadAt(p []byte, off int64) (n int, err error) {
-	virtualMediaStateMutex.RLock()
-	logger.Debugf("currentVirtualMediaState is %v", currentVirtualMediaState)
-	logger.Debugf("read size: %d, off: %d", len(p), off)
-	if currentVirtualMediaState == nil {
+	logger.Debug().Int64("read size", int64(len(p))).Int64("off", off).Msg("read size and off")
+	reader := httpRangeReader.Load()
+	if reader == nil {
 		return 0, errors.New("image not mounted")
 	}
-	source := currentVirtualMediaState.Source
-	mountedImageSize := currentVirtualMediaState.Size
-	virtualMediaStateMutex.RUnlock()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	readLen := int64(len(p))
-	if off+readLen > mountedImageSize {
-		readLen = mountedImageSize - off
-	}
-	var data []byte
-	if source == WebRTC {
-		data, err = webRTCDiskReader.Read(ctx, off, readLen)
-		if err != nil {
-			return 0, err
-		}
-		n = copy(p, data)
-		return n, nil
-	} else if source == HTTP {
-		return httpRangeReader.ReadAt(p, off)
-	} else {
-		return 0, errors.New("unknown image source")
-	}
+	return reader.ReadAt(p, off)
 }
 
 func (r remoteImageBackend) WriteAt(p []byte, off int64) (n int, err error) {
@@ -73,6 +50,9 @@ type NBDDevice struct {
 	serverConn net.Conn
 	clientConn net.Conn
 	dev        *os.File
+	client     sync.WaitGroup
+
+	l *zerolog.Logger
 }
 
 func NewNBDDevice() *NBDDevice {
@@ -91,10 +71,19 @@ func (d *NBDDevice) Start() error {
 		return err
 	}
 
+	if d.l == nil {
+		scopedLogger := nbdLogger.With().
+			Str("socket_path", nbdSocketPath).
+			Str("device_path", nbdDevicePath).
+			Logger()
+		d.l = &scopedLogger
+	}
+
 	// Remove the socket file if it already exists
 	if _, err := os.Stat(nbdSocketPath); err == nil {
 		if err := os.Remove(nbdSocketPath); err != nil {
-			log.Fatalf("Failed to remove existing socket file %s: %v", nbdSocketPath, err)
+			d.l.Error().Err(err).Msg("failed to remove existing socket file")
+			os.Exit(1)
 		}
 	}
 
@@ -113,7 +102,11 @@ func (d *NBDDevice) Start() error {
 		return err
 	}
 	go d.runServerConn()
-	go d.runClientConn()
+	d.client.Add(1)
+	go func() {
+		defer d.client.Done()
+		d.runClientConn()
+	}()
 	return nil
 }
 
@@ -134,32 +127,10 @@ func (d *NBDDevice) runServerConn() {
 			MaximumBlockSize:   uint32(16 * 1024),
 			SupportsMultiConn:  false,
 		})
-	log.Println("nbd server exited:", err)
-}
 
-func (d *NBDDevice) runClientConn() {
-	err := client.Connect(d.clientConn, d.dev, &client.Options{
-		ExportName: "jetkvm",
-		BlockSize:  uint32(4 * 1024),
-	})
-	log.Println("nbd client exited:", err)
-}
+	d.l.Info().Err(err).Msg("nbd server exited")
 
-func (d *NBDDevice) Close() {
-	if d.dev != nil {
-		err := client.Disconnect(d.dev)
-		if err != nil {
-			log.Println("error disconnecting nbd client:", err)
-		}
-		_ = d.dev.Close()
-	}
-	if d.listener != nil {
-		_ = d.listener.Close()
-	}
-	if d.clientConn != nil {
-		_ = d.clientConn.Close()
-	}
-	if d.serverConn != nil {
-		_ = d.serverConn.Close()
-	}
+	// A failed read ends the server without a reply. The open socket would keep
+	// the kernel client connected.
+	_ = d.serverConn.Close()
 }

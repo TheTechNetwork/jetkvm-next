@@ -1,15 +1,14 @@
-import type { Ref } from "react";
-import React, { forwardRef } from "react";
-import FieldLabel from "@/components/FieldLabel";
 import clsx from "clsx";
-import Card from "@/components/Card";
+import React, { forwardRef, JSX, type Ref, useId } from "react";
+
 import { cva } from "@/cva.config";
+import FieldLabel from "@components/FieldLabel";
 
 const sizes = {
-  XS: "h-[26px] px-3 text-xs",
-  SM: "h-[36px] px-3 text-[14px]",
-  MD: "h-[40px] px-4 text-sm",
-  LG: "h-[48px] py-4 px-5 text-base",
+  XS: "h-7 px-2.5 text-xs",
+  SM: "h-9 px-3 text-[13px]",
+  MD: "h-10 px-3.5 text-sm",
+  LG: "h-12 px-4 text-base",
 };
 
 const inputVariants = cva({
@@ -25,7 +24,7 @@ type InputFieldProps = {
 
 type InputFieldWithLabelProps = InputFieldProps & {
   label: React.ReactNode;
-  description?: string | null;
+  description?: React.ReactNode | string | null;
 };
 
 const InputField = forwardRef<HTMLInputElement, InputFieldProps>(function InputField(
@@ -35,22 +34,20 @@ const InputField = forwardRef<HTMLInputElement, InputFieldProps>(function InputF
   const sizeClasses = inputVariants({ size });
   return (
     <>
-      <Card
+      <div
         className={clsx(
-          // General styling
-          "relative flex w-full overflow-hidden",
-
-          "[&:has(:user-invalid)]:ring-2 [&:has(:user-invalid)]:ring-red-600 [&:has(:user-invalid)]:ring-offset-2",
-
-          // Focus Within
-          "focus-within:border-slate-300 dark:focus-within:border-slate-600 focus-within:outline-none focus-within:ring-2 focus-within:ring-blue-700 focus-within:ring-offset-2",
-
-          // Disabled Within
-          "disabled-within:pointer-events-none disabled-within:select-none disabled-within:bg-slate-50 dark:disabled-within:bg-slate-800 disabled-within:text-slate-500/80",
+          "relative flex w-full overflow-hidden rounded-lg bg-control ring-1 ring-line-strong transition-shadow duration-150 ring-inset",
+          "[&:has(:user-invalid)]:ring-[1.5px] [&:has(:user-invalid)]:ring-danger",
+          "focus-within:ring-[1.5px] focus-within:ring-accent/60",
+          "disabled-within:pointer-events-none disabled-within:bg-surface disabled-within:text-ink-faint disabled-within:select-none",
         )}
       >
         {LeadingElm && (
-          <div className={clsx("pointer-events-none border-r border-r-slate-300 dark:border-r-slate-600")}>
+          <div
+            className={clsx(
+              "pointer-events-none flex items-center border-r border-r-line pr-2 pl-3",
+            )}
+          >
             {LeadingElm}
           </div>
         )}
@@ -60,14 +57,14 @@ const InputField = forwardRef<HTMLInputElement, InputFieldProps>(function InputF
             sizeClasses,
             TrailingElm ? "pr-2" : "",
             className,
-            "block flex-1 border-0 bg-transparent leading-none placeholder:text-sm placeholder:text-slate-300 dark:placeholder:text-slate-500 focus:ring-0 text-black dark:text-white",
+            "block min-w-0 flex-1 border-0 bg-transparent leading-none text-ink placeholder:text-ink-faint focus:ring-0 disabled:text-ink-faint",
           )}
           {...props}
         />
         {TrailingElm && (
-          <div className="flex items-center pr-3 pointer-events-none">{TrailingElm}</div>
+          <div className="pointer-events-none flex items-center pr-3">{TrailingElm}</div>
         )}
-      </Card>
+      </div>
       {error && <FieldError error={error} />}
     </>
   );
@@ -75,16 +72,15 @@ const InputField = forwardRef<HTMLInputElement, InputFieldProps>(function InputF
 InputField.displayName = "InputField";
 
 const InputFieldWithLabel = forwardRef<HTMLInputElement, InputFieldWithLabelProps>(
-  function InputFieldWithLabel(
-    { label, description, id, ...props },
-    ref: Ref<HTMLInputElement>,
-  ) {
+  function InputFieldWithLabel({ label, description, id, ...props }, ref: Ref<HTMLInputElement>) {
+    const ownId = useId();
+    const fieldId = id ?? ownId;
     return (
       <div className="w-full space-y-1">
         {(label || description) && (
-          <FieldLabel label={label} id={id} description={description} />
+          <FieldLabel label={label} id={fieldId} description={description} />
         )}
-        <InputField ref={ref as any} id={id} {...props} />
+        <InputField ref={ref as never} id={fieldId} {...props} />
       </div>
     );
   },
@@ -95,5 +91,5 @@ export default InputField;
 export { InputFieldWithLabel };
 
 export function FieldError({ error }: { error: string | React.ReactNode }) {
-  return <div className="mt-[6px] text-[13px] leading-normal text-red-500">{error}</div>;
+  return <div className="mt-[6px] text-[13px] leading-normal text-danger-ink">{error}</div>;
 }

@@ -1,11 +1,14 @@
-import { InputFieldWithLabel } from "@components/InputField";
+import { ArrowLeftIcon } from "@phosphor-icons/react/ArrowLeft";
+import { PlusIcon } from "@phosphor-icons/react/Plus";
 import { useState, useRef } from "react";
-import { LuPlus } from "react-icons/lu";
-import { Button } from "../../Button";
-import { LuArrowLeft } from "react-icons/lu";
+
+import { Button } from "@components/Button";
+import { InputFieldWithLabel } from "@components/InputField";
+import { Select } from "@components/Select";
+import { m } from "@localizations/messages.js";
 
 interface AddDeviceFormProps {
-  onAddDevice: (name: string, macAddress: string) => void;
+  onAddDevice: (name: string, macAddress: string, broadcastIP?: string) => void;
   setShowAddForm: (show: boolean) => void;
   errorMessage: string | null;
   setErrorMessage: (errorMessage: string | null) => void;
@@ -19,23 +22,20 @@ export default function AddDeviceForm({
 }: AddDeviceFormProps) {
   const [isDeviceNameValid, setIsDeviceNameValid] = useState<boolean>(false);
   const [isMacAddressValid, setIsMacAddressValid] = useState<boolean>(false);
+  const [broadcastMode, setBroadcastMode] = useState<string>("auto");
+  const [customBroadcastIP, setCustomBroadcastIP] = useState<string>("");
 
   const nameInputRef = useRef<HTMLInputElement>(null);
   const macInputRef = useRef<HTMLInputElement>(null);
 
   return (
     <div className="space-y-4">
-      <div
-        className="space-y-4 opacity-0 animate-fadeIn"
-        style={{
-          animationDuration: "0.5s",
-          animationFillMode: "forwards",
-        }}
-      >
+      <div className="space-y-3">
         <InputFieldWithLabel
           ref={nameInputRef}
-          placeholder="Plex Media Server"
-          label="Device Name"
+          size="SM"
+          placeholder={m.wake_on_lan_add_device_example_device_name()}
+          label={m.wake_on_lan_add_device_device_name()}
           required
           onChange={e => {
             setIsDeviceNameValid(e.target.validity.valid);
@@ -45,8 +45,9 @@ export default function AddDeviceForm({
         />
         <InputFieldWithLabel
           ref={macInputRef}
+          size="SM"
           placeholder="00:b0:d0:63:c2:26"
-          label="MAC Address"
+          label={m.wake_on_lan_add_device_mac_address()}
           onKeyUp={e => e.stopPropagation()}
           required
           pattern="^([0-9a-fA-F][0-9a-fA-F]:){5}([0-9a-fA-F][0-9a-fA-F])$"
@@ -63,7 +64,8 @@ export default function AddDeviceForm({
                 e.preventDefault();
                 const deviceName = nameInputRef.current?.value || "";
                 const macAddress = macInputRef.current?.value || "";
-                onAddDevice(deviceName, macAddress);
+                const broadcastIP = broadcastMode === "custom" ? customBroadcastIP : undefined;
+                onAddDevice(deviceName, macAddress, broadcastIP);
               } else if (e.key === "Escape") {
                 e.preventDefault();
                 setShowAddForm(false);
@@ -71,32 +73,48 @@ export default function AddDeviceForm({
             }
           }}
         />
+        <Select
+          size="SM"
+          label={m.wake_on_lan_add_device_broadcast_address()}
+          fullWidth
+          options={[
+            { value: "auto", label: m.wake_on_lan_add_device_broadcast_auto() },
+            { value: "custom", label: m.wake_on_lan_add_device_broadcast_custom() },
+          ]}
+          value={broadcastMode}
+          onChange={next => setBroadcastMode(next)}
+        />
+        {broadcastMode === "custom" && (
+          <InputFieldWithLabel
+            size="SM"
+            type="text"
+            label={m.wake_on_lan_add_device_broadcast_ip()}
+            placeholder="192.168.1.255"
+            value={customBroadcastIP}
+            onChange={e => setCustomBroadcastIP(e.target.value)}
+          />
+        )}
       </div>
-      <div
-        className="flex items-center justify-end space-x-2 opacity-0 animate-fadeIn"
-        style={{
-          animationDuration: "0.7s",
-          animationDelay: "0.2s",
-        }}
-      >
+      <div className="flex items-center justify-end gap-x-2">
         <Button
           size="SM"
           theme="light"
-          text="Back"
-          LeadingIcon={LuArrowLeft}
+          text={m.back()}
+          LeadingIcon={ArrowLeftIcon}
           onClick={() => setShowAddForm(false)}
         />
         <Button
           size="SM"
           theme="primary"
-          text="Save Device"
+          text={m.wake_on_lan_add_device_save_device()}
           disabled={!isDeviceNameValid || !isMacAddressValid}
           onClick={() => {
             const deviceName = nameInputRef.current?.value || "";
             const macAddress = macInputRef.current?.value || "";
-            onAddDevice(deviceName, macAddress);
+            const broadcastIP = broadcastMode === "custom" ? customBroadcastIP : undefined;
+            onAddDevice(deviceName, macAddress, broadcastIP);
           }}
-          LeadingIcon={LuPlus}
+          LeadingIcon={PlusIcon}
         />
       </div>
     </div>

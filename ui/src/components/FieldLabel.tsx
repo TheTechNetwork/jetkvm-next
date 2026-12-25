@@ -1,51 +1,31 @@
 import React from "react";
-import { cx } from "@/cva.config";
 
-type Props = {
+interface Props {
   label: string | React.ReactNode;
   id?: string;
   as?: "label" | "span";
   description?: string | React.ReactNode | null;
-  disabled?: boolean;
-};
-export default function FieldLabel({
-  label,
-  id,
-  as = "label",
-  description,
-  disabled,
-}: Props) {
+}
+export default function FieldLabel({ label, id, as = "label", description }: Props) {
   if (as === "label") {
     return (
       <label
         htmlFor={id}
-        className={cx(
-          "flex select-none flex-col text-left font-display text-[13px] font-semibold leading-snug text-black dark:text-white",
-          disabled && "opacity-50",
-        )}
+        className="flex flex-col text-left font-display text-[13px] leading-snug font-medium text-ink select-none"
       >
         {label}
         {description && (
-          <span className="my-0.5 text-[13px] font-normal text-slate-600">
-            {description}
-          </span>
+          <span className="mb-0.5 text-[13px] font-normal text-ink-subtle">{description}</span>
         )}
       </label>
     );
-  } else if (as === "span") {
-    return (
-      <div className="flex flex-col select-none">
-        <span className="font-display text-[13px] font-medium leading-snug text-black">
-          {label}
-        </span>
-        {description && (
-          <span className="my-0.5 text-[13px] font-normal text-slate-600">
-            {description}
-          </span>
-        )}
-      </div>
-    );
-  } else {
-    return <></>;
   }
+  return (
+    <div className="flex flex-col select-none">
+      <span className="font-display text-[13px] leading-snug font-medium text-ink">{label}</span>
+      {description && (
+        <span className="mb-0.5 text-[13px] font-normal text-ink-subtle">{description}</span>
+      )}
+    </div>
+  );
 }

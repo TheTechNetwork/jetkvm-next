@@ -1,34 +1,31 @@
-import React from "react";
-import FieldLabel from "@/components/FieldLabel";
 import clsx from "clsx";
-import { FieldError } from "@/components/InputField";
-import Card from "@/components/Card";
-import { cx } from "@/cva.config";
+import React, { JSX, useId } from "react";
 
-type TextAreaProps = JSX.IntrinsicElements["textarea"] & {
-  error?: string | null;
-};
+import { cx } from "@/cva.config";
+import FieldLabel from "@components/FieldLabel";
+import { FieldError } from "@components/InputField";
+
+type TextAreaProps = JSX.IntrinsicElements["textarea"];
 
 const TextArea = React.forwardRef<HTMLTextAreaElement, TextAreaProps>(
   function TextArea(props, ref) {
     return (
-      <Card
+      <div
         className={cx(
-          "relative w-full",
-          "invalid-within::ring-2 invalid-within::ring-red-600 invalid-within::ring-offset-2",
-          "focus-within:border-slate-300 focus-within:outline-none focus-within:ring-1 focus-within:ring-blue-700 dark:focus-within:border-slate-600",
+          "relative w-full rounded-lg bg-control ring-1 ring-line-strong transition-shadow duration-150 ring-inset",
+          "invalid-within:ring-[1.5px] invalid-within:ring-danger",
+          "focus-within:ring-[1.5px] focus-within:ring-accent/60",
         )}
       >
         <textarea
           ref={ref}
           {...props}
-          id="asd"
           className={clsx(
-            "block w-full rounded border-transparent bg-transparent text-black placeholder:text-slate-300 focus:ring-0 disabled:pointer-events-none disabled:select-none disabled:bg-slate-50 disabled:text-slate-300 dark:text-white dark:placeholder:text-slate-500 dark:disabled:bg-slate-800 sm:text-sm",
+            "block w-full rounded-lg border-transparent bg-transparent px-3.5 py-2.5 text-ink placeholder:text-ink-faint focus:border-transparent focus:ring-0 disabled:pointer-events-none disabled:bg-surface disabled:text-ink-faint disabled:select-none sm:text-sm",
             props.className,
           )}
         />
-      </Card>
+      </div>
     );
   },
 );
@@ -40,17 +37,18 @@ type TextAreaWithLabelProps = {
   error?: string | null;
 } & React.ComponentProps<typeof TextArea>;
 
-export const TextAreaWithLabel = React.forwardRef<
-  HTMLTextAreaElement,
-  TextAreaWithLabelProps
->(function TextAreaWithLabel({ label, error, id, description, ...props }, ref) {
-  return (
-    <div className="space-y-1">
-      <FieldLabel label={label} id={id} description={description} />
-      <TextArea ref={ref} {...props} />
-      {error && <FieldError error={error} />}
-    </div>
-  );
-});
+export const TextAreaWithLabel = React.forwardRef<HTMLTextAreaElement, TextAreaWithLabelProps>(
+  function TextAreaWithLabel({ label, error, id, description, ...props }, ref) {
+    const ownId = useId();
+    const fieldId = id ?? ownId;
+    return (
+      <div className="space-y-1">
+        <FieldLabel label={label} id={fieldId} description={description} />
+        <TextArea ref={ref} id={fieldId} {...props} />
+        {error && <FieldError error={error} />}
+      </div>
+    );
+  },
+);
 
 export default TextArea;

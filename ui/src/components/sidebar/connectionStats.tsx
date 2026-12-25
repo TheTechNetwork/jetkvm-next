@@ -1,256 +1,253 @@
+import { CheckCircleIcon } from "@phosphor-icons/react/CheckCircle";
+import { CopyIcon } from "@phosphor-icons/react/Copy";
+import { WarningIcon } from "@phosphor-icons/react/Warning";
+
+import {
+  assess,
+  measure,
+  type Point,
+  questionNames,
+  reportText,
+  type Verdict,
+} from "@/connection/quality";
+import { useConnectionStatsStore } from "@/connection/store";
+import { cx } from "@/cva.config";
+import notifications from "@/notifications";
+import { Button } from "@components/Button";
+import { CheckMark, type CheckState, checkTone } from "@components/CheckList";
+import { Metric } from "@components/Metric";
+import { SettingsSection } from "@components/SettingsSection";
 import SidebarHeader from "@components/SidebarHeader";
-import { GridCard } from "@components/Card";
-import { useEffect } from "react";
-import { useRTCStore, useUiStore } from "@/hooks/stores";
-import StatChart from "@components/StatChart";
-import { useInterval } from "usehooks-ts";
+import { useCopyToClipboard } from "@components/useCopyToClipBoard";
+import { ScreenHeading } from "@components/VideoScreen";
+import { useUiStore } from "@hooks/stores";
+import { m } from "@localizations/messages.js";
 
-function createChartArray<T, K extends keyof T>(
-  stream: Map<number, T>,
-  metric: K,
-): { date: number; stat: T[K] | null }[] {
-  const stat = Array.from(stream).map(([key, stats]) => {
-    return { date: key, stat: stats[metric] };
-  });
-
-  // Sort the dates to ensure they are in chronological order
-  const sortedStat = stat.map(x => x.date).sort((a, b) => a - b);
-
-  // Determine the earliest statistic date
-  const earliestStat = sortedStat[0];
-
-  // Current time in seconds since the Unix epoch
-  const now = Math.floor(Date.now() / 1000);
-
-  // Determine the starting point for the chart data
-  const firstChartDate = earliestStat ? Math.min(earliestStat, now - 120) : now - 120;
-
-  // Generate the chart array for the range between 'firstChartDate' and 'now'
-  return Array.from({ length: now - firstChartDate }, (_, i) => {
-    const currentDate = firstChartDate + i;
-    return {
-      date: currentDate,
-      // Find the statistic for 'currentDate', or use the last known statistic if none exists for that date
-      stat: stat.find(x => x.date === currentDate)?.stat ?? null,
-    };
-  });
+function Row({ label, value, state }: { label: string; value: string; state?: CheckState }) {
+  return (
+    <div className="flex items-center justify-between gap-x-4 text-[13px] leading-5">
+      <span
+        className={cx("flex min-w-0 items-center gap-x-2", state ? checkTone(state) : "text-ink")}
+      >
+        {state && <CheckMark state={state} />}
+        <span className="truncate">{label}</span>
+      </span>
+      <span className="shrink-0 truncate text-ink-muted tabular-nums select-all">{value}</span>
+    </div>
+  );
 }
 
-export default function ConnectionStatsSidebar  () {
-  const setModalView = useUiStore(state => state.setModalView);
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setModalView(null);
-      }
-    };
+const measured = (value: number | null | undefined, unit: string, digits = 0) =>
+  value == null ? "" : `${value.toFixed(digits)}${unit}`;
 
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [setModalView]);
-
-  const inboundRtpStats = useRTCStore(state => state.inboundRtpStats);
-
-  const candidatePairStats = useRTCStore(state => state.candidatePairStats);
-  const setSidebarView = useUiStore(state => state.setSidebarView);
-
-  function isMetricSupported<T, K extends keyof T>(
-    stream: Map<number, T>,
-    metric: K,
-  ): boolean {
-    return Array.from(stream).some(([, stat]) => stat[metric] !== undefined);
-  }
-
-  const appendInboundRtpStats = useRTCStore(state => state.appendInboundRtpStats);
-  const appendIceCandidatePair = useRTCStore(state => state.appendCandidatePairStats);
-  const appendDiskDataChannelStats = useRTCStore(
-    state => state.appendDiskDataChannelStats,
-  );
-  const appendLocalCandidateStats = useRTCStore(state => state.appendLocalCandidateStats);
-  const appendRemoteCandidateStats = useRTCStore(
-    state => state.appendRemoteCandidateStats,
-  );
-
-  const peerConnection = useRTCStore(state => state.peerConnection);
-  const mediaStream = useRTCStore(state => state.mediaStream);
-  const sidebarView = useUiStore(state => state.sidebarView);
-
-  useInterval(function collectWebRTCStats() {
-    (async () => {
-      if (!mediaStream) return;
-      const videoTrack = mediaStream.getVideoTracks()[0];
-      if (!videoTrack) return;
-      const stats = await peerConnection?.getStats();
-      let successfulLocalCandidateId: string | null = null;
-      let successfulRemoteCandidateId: string | null = null;
-
-      stats?.forEach(report => {
-        if (report.type === "inbound-rtp") {
-          appendInboundRtpStats(report);
-        } else if (report.type === "candidate-pair" && report.nominated) {
-          if (report.state === "succeeded") {
-            successfulLocalCandidateId = report.localCandidateId;
-            successfulRemoteCandidateId = report.remoteCandidateId;
-          }
-
-          appendIceCandidatePair(report);
-        } else if (report.type === "local-candidate") {
-          // We only want to append the local candidate stats that were used in nominated candidate pair
-          if (successfulLocalCandidateId === report.id) {
-            appendLocalCandidateStats(report);
-          }
-        } else if (report.type === "remote-candidate") {
-          if (successfulRemoteCandidateId === report.id) {
-            appendRemoteCandidateStats(report);
-          }
-        } else if (report.type === "data-channel" && report.label === "disk") {
-          appendDiskDataChannelStats(report);
-        }
-      });
-    })();
-  }, 500);
+function VerdictSummary({ verdict, points }: { verdict: Verdict; points: Point[] }) {
+  const names = questionNames();
+  const stoppedAt = verdict.status === "problem" ? verdict.question : Infinity;
+  const ms = m.connection_stats_unit_milliseconds();
+  const percent = m.connection_stats_unit_percent();
+  const used = points.length > 0 ? measure(points) : null;
+  const values = [
+    measured(used?.rtt, ms),
+    measured(used?.loss, percent, 1),
+    measured(used?.jitter, ms),
+    measured(used?.dropped, percent),
+  ];
 
   return (
-    <div className="grid h-full shadow-sm grid-rows-headerBody">
-      <SidebarHeader title="Connection Stats" setSidebarView={setSidebarView} />
-      <div className="h-full px-4 py-2 pb-8 space-y-4 overflow-y-scroll bg-white dark:bg-slate-900">
+    <div
+      className="space-y-4"
+      data-testid="connection-verdict"
+      data-status={verdict.status}
+      data-question={verdict.status === "problem" ? verdict.question : undefined}
+    >
+      {verdict.status === "waiting" && (
+        <ScreenHeading
+          busy
+          title={m.connection_quality_waiting_title()}
+          description={m.connection_quality_waiting_summary()}
+        />
+      )}
+      {verdict.status === "good" && (
+        <ScreenHeading
+          Icon={CheckCircleIcon}
+          tone="ok"
+          title={m.connection_quality_good_title()}
+          description={m.connection_quality_good_summary()}
+        />
+      )}
+      {verdict.status === "problem" && (
+        <ScreenHeading Icon={WarningIcon} title={verdict.title} description={verdict.summary} />
+      )}
+
+      {verdict.status === "problem" && (
+        <ol className="divide-y divide-line rounded-xl bg-surface">
+          {verdict.steps.map((step, index) => (
+            <li key={step} className="flex gap-x-3 px-4 py-3">
+              <span className="mt-px flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-surface-strong text-[11px] font-medium text-ink-muted tabular-nums">
+                {index + 1}
+              </span>
+              <span className="text-[13px] leading-5 text-ink">{step}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+
+      <SettingsSection className="*:py-2.5 md:*:py-2.5">
+        {names.map((name, index) => {
+          const question = index + 1;
+          const state: CheckState =
+            verdict.status === "waiting" || question > stoppedAt
+              ? "pending"
+              : question < stoppedAt
+                ? "passed"
+                : "failed";
+          return <Row key={name} label={name} value={values[index]} state={state} />;
+        })}
+      </SettingsSection>
+    </div>
+  );
+}
+
+function Heading({ title, description }: { title: string; description: string }) {
+  return (
+    <div className="px-1">
+      <h3 className="text-[15px] leading-6 font-semibold text-ink md:text-sm md:leading-5">
+        {title}
+      </h3>
+      <p className="text-[13px] leading-5 text-ink-subtle md:text-[12.5px]">{description}</p>
+    </div>
+  );
+}
+
+export default function ConnectionStatsSidebar() {
+  const setConnectionStatsOpen = useUiStore(state => state.setConnectionStatsOpen);
+  const points = useConnectionStatsStore(state => state.points);
+  const last = useConnectionStatsStore(state => state.last);
+  const { copy } = useCopyToClipboard();
+
+  const verdict = assess(points, last?.relayed ?? false);
+  const latest = points.at(-1);
+  const kbps = latest?.kbps;
+  const ms = m.connection_stats_unit_milliseconds();
+
+  const copyReport = async () => {
+    if (await copy(reportText(points, last, verdict))) {
+      notifications.success(m.connection_stats_copy_report_success());
+    } else {
+      notifications.error(m.connection_stats_copy_report_error());
+    }
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col bg-column">
+      <SidebarHeader
+        title={m.connection_stats_sidebar()}
+        onClose={() => setConnectionStatsOpen(false)}
+        action={
+          <Button
+            size="XS"
+            theme="blank"
+            LeadingIcon={CopyIcon}
+            text={m.connection_stats_copy_report()}
+            onClick={copyReport}
+          />
+        }
+      />
+      <div className="min-h-0 flex-1 space-y-8 overflow-y-auto px-5 pt-2 pb-8 md:pt-5">
         <div className="space-y-4">
-          {/*
-            The entire sidebar component is always rendered, with a display none when not visible
-            The charts below, need a height and width, otherwise they throw. So simply don't render them unless the thing is visible
-          */}
-          {sidebarView === "connection-stats" && (
-            <div className="space-y-4">
-              <div className="space-y-2">
-                <div>
-                  <h2 className="text-lg font-semibold text-black dark:text-white">
-                    Packets Lost
-                  </h2>
-                  <p className="text-sm text-slate-700 dark:text-slate-300">
-                    Number of data packets lost during transmission.
-                  </p>
-                </div>
-                <GridCard>
-                  <div className="flex h-[127px] w-full items-center justify-center text-sm text-slate-500">
-                    {inboundRtpStats.size === 0 ? (
-                      <div className="flex flex-col items-center space-y-1 ">
-                        <p className="text-slate-700">Waiting for data...</p>
-                      </div>
-                    ) : isMetricSupported(inboundRtpStats, "packetsLost") ? (
-                      <StatChart
-                        data={createChartArray(inboundRtpStats, "packetsLost")}
-                        domain={[0, 100]}
-                        unit=" packets"
-                      />
-                    ) : (
-                      <div className="flex flex-col items-center space-y-1 ">
-                        <p className="text-black">Metric not supported</p>
-                      </div>
-                    )}
-                  </div>
-                </GridCard>
-              </div>
-              <div className="space-y-2">
-                <div>
-                  <h2 className="text-lg font-semibold text-black dark:text-white">
-                    Round-Trip Time
-                  </h2>
-                  <p className="text-sm text-slate-700 dark:text-slate-300">
-                    Time taken for data to travel from source to destination and back
-                  </p>
-                </div>
-                <GridCard>
-                  <div className="flex h-[127px] w-full items-center justify-center text-sm text-slate-500">
-                    {inboundRtpStats.size === 0 ? (
-                      <div className="flex flex-col items-center space-y-1 ">
-                        <p className="text-slate-700">Waiting for data...</p>
-                      </div>
-                    ) : isMetricSupported(candidatePairStats, "currentRoundTripTime") ? (
-                      <StatChart
-                        data={createChartArray(
-                          candidatePairStats,
-                          "currentRoundTripTime",
-                        ).map(x => {
-                          return {
-                            date: x.date,
-                            stat: x.stat ? Math.round(x.stat * 1000) : null,
-                          };
-                        })}
-                        domain={[0, 600]}
-                        unit=" ms"
-                      />
-                    ) : (
-                      <div className="flex flex-col items-center space-y-1 ">
-                        <p className="text-black">Metric not supported</p>
-                      </div>
-                    )}
-                  </div>
-                </GridCard>
-              </div>
-              <div className="space-y-2">
-                <div>
-                  <h2 className="text-lg font-semibold text-black dark:text-white">
-                    Jitter
-                  </h2>
-                  <p className="text-sm text-slate-700 dark:text-slate-300">
-                    Variation in packet delay, affecting video smoothness.{" "}
-                  </p>
-                </div>
-                <GridCard>
-                  <div className="flex h-[127px] w-full items-center justify-center text-sm text-slate-500">
-                    {inboundRtpStats.size === 0 ? (
-                      <div className="flex flex-col items-center space-y-1 ">
-                        <p className="text-slate-700">Waiting for data...</p>
-                      </div>
-                    ) : (
-                      <StatChart
-                        data={createChartArray(inboundRtpStats, "jitter").map(x => {
-                          return {
-                            date: x.date,
-                            stat: x.stat ? Math.round(x.stat * 1000) : null,
-                          };
-                        })}
-                        domain={[0, 300]}
-                        unit=" ms"
-                      />
-                    )}
-                  </div>
-                </GridCard>
-              </div>
-              <div className="space-y-2">
-                <div>
-                  <h2 className="text-lg font-semibold text-black dark:text-white">
-                    Frames per second
-                  </h2>
-                  <p className="text-sm text-slate-700 dark:text-slate-300">
-                    Number of video frames displayed per second.
-                  </p>
-                </div>
-                <GridCard>
-                  <div className="flex h-[127px] w-full items-center justify-center text-sm text-slate-500">
-                    {inboundRtpStats.size === 0 ? (
-                      <div className="flex flex-col items-center space-y-1 ">
-                        <p className="text-slate-700">Waiting for data...</p>
-                      </div>
-                    ) : (
-                      <StatChart
-                        data={createChartArray(inboundRtpStats, "framesPerSecond").map(
-                          x => {
-                            return {
-                              date: x.date,
-                              stat: x.stat ? x.stat : null,
-                            };
-                          },
-                        )}
-                        domain={[0, 80]}
-                        unit=" fps"
-                      />
-                    )}
-                  </div>
-                </GridCard>
-              </div>
-            </div>
-          )}
+          <VerdictSummary verdict={verdict} points={points} />
+          <SettingsSection className="*:py-2.5 md:*:py-2.5">
+            <Row
+              label={m.connection_stats_path()}
+              value={
+                !last
+                  ? "-"
+                  : last.relayed
+                    ? m.connection_stats_path_relayed()
+                    : m.connection_stats_path_direct()
+              }
+            />
+            <Row
+              label={m.connection_stats_remote_ip_address()}
+              value={last?.remoteAddress ?? "-"}
+            />
+            <Row
+              label={m.connection_stats_video_format()}
+              value={
+                last?.codec && last.width && last.height
+                  ? `${last.codec} ${last.width}x${last.height}`
+                  : "-"
+              }
+            />
+            <Row
+              label={m.connection_stats_bitrate()}
+              value={
+                kbps == null ? "-" : `${Math.round(kbps)}${m.connection_stats_unit_kilobits()}`
+              }
+            />
+          </SettingsSection>
+        </div>
+
+        <div className="space-y-3">
+          <Heading
+            title={m.connection_stats_connection()}
+            description={m.connection_stats_connection_description()}
+          />
+          <Metric
+            title={m.connection_stats_round_trip_time()}
+            description={m.connection_stats_round_trip_time_description()}
+            points={points}
+            metric="rttMs"
+            minTop={50}
+            unit={ms}
+          />
+          <Metric
+            title={m.connection_stats_packet_loss()}
+            description={m.connection_stats_packet_loss_description()}
+            points={points}
+            metric="lossPercent"
+            minTop={5}
+            unit={m.connection_stats_unit_percent()}
+          />
+          <Metric
+            title={m.connection_stats_network_stability()}
+            description={m.connection_stats_network_stability_description()}
+            points={points}
+            metric="jitterMs"
+            minTop={10}
+            unit={ms}
+          />
+        </div>
+
+        <div className="space-y-3">
+          <Heading
+            title={m.connection_stats_video()}
+            description={m.connection_stats_video_description()}
+          />
+          <Metric
+            title={m.connection_stats_frames_per_second()}
+            description={m.connection_stats_frames_per_second_description()}
+            points={points}
+            metric="fps"
+            minTop={60}
+            unit={m.connection_stats_unit_frames_per_second()}
+          />
+          <Metric
+            title={m.connection_stats_bitrate()}
+            description={m.connection_stats_bitrate_description()}
+            points={points}
+            metric="kbps"
+            minTop={1000}
+            unit={m.connection_stats_unit_kilobits()}
+          />
+          <Metric
+            title={m.connection_stats_playback_delay()}
+            description={m.connection_stats_playback_delay_description()}
+            points={points}
+            metric="playbackDelayMs"
+            minTop={30}
+            unit={ms}
+          />
         </div>
       </div>
     </div>

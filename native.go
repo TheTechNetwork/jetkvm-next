@@ -1,322 +1,123 @@
 package kvm
 
 import (
-	"bytes"
-	"encoding/json"
-	"fmt"
-	"io"
-	"kvm/resource"
-	"log"
-	"net"
 	"os"
-	"os/exec"
-	"sync"
-	"syscall"
 	"time"
 
-	"github.com/pion/webrtc/v4/pkg/media"
+	"github.com/jetkvm/kvm/internal/diagnostics"
+	"github.com/jetkvm/kvm/internal/native"
+	"github.com/jetkvm/kvm/internal/sync"
+
+	"github.com/Masterminds/semver/v3"
 )
 
-var ctrlSocketConn net.Conn
+var (
+	nativeInstance native.NativeInterface
+	nativeCmdLock  = sync.Mutex{}
+)
 
-type CtrlAction struct {
-	Action string                 `json:"action"`
-	Seq    int32                  `json:"seq,omitempty"`
-	Params map[string]interface{} `json:"params,omitempty"`
-}
-
-type CtrlResponse struct {
-	Seq    int32                  `json:"seq,omitempty"`
-	Error  string                 `json:"error,omitempty"`
-	Errno  int32                  `json:"errno,omitempty"`
-	Result map[string]interface{} `json:"result,omitempty"`
-	Event  string                 `json:"event,omitempty"`
-	Data   json.RawMessage        `json:"data,omitempty"`
-}
-
-type EventHandler func(event CtrlResponse)
-
-var seq int32 = 1
-
-var ongoingRequests = make(map[int32]chan *CtrlResponse)
-
-var lock = &sync.Mutex{}
-
-func CallCtrlAction(action string, params map[string]interface{}) (*CtrlResponse, error) {
-	lock.Lock()
-	defer lock.Unlock()
-	ctrlAction := CtrlAction{
-		Action: action,
-		Seq:    seq,
-		Params: params,
+func initNative(systemVersion *semver.Version, appVersion *semver.Version) {
+	if failsafeModeActive {
+		nativeInstance = &native.EmptyNativeInterface{}
+		nativeLogger.Warn().Msg("failsafe mode active, using empty native interface")
+		return
 	}
 
-	responseChan := make(chan *CtrlResponse)
-	ongoingRequests[seq] = responseChan
-	seq++
+	nativeLogger.Info().Msg("initializing native proxy")
+	var err error
+	nativeInstance, err = native.NewNativeProxy(native.NativeOptions{
+		SystemVersion:        systemVersion,
+		AppVersion:           appVersion,
+		DisplayRotation:      config.GetDisplayRotation(),
+		DefaultQualityFactor: config.VideoQualityFactor,
+		MaxRestartAttempts:   config.NativeMaxRestart,
+		OnNativeRestart: func() {
+			configureDisplayOnNativeRestart()
+			_ = reapplyHostDisplayAdvertisement("native_restarted")
+			vncNativeRestarted()
+		},
+		OnVideoStateChange: func(state native.VideoState) {
+			// The VNC screen is made from this state under the same lock.
+			vncScreenMu.Lock()
+			lastVideoState = state
+			vncScreenMu.Unlock()
+			triggerVideoStateUpdate()
+			requestDisplayUpdate(false, "video_state_changed")
+			vncScreenChanged()
+		},
+		OnIndevEvent: func(event string) {
+			nativeLogger.Trace().Str("event", event).Msg("indev event received")
+			wakeDisplay("indev_event")
+		},
+		OnRpcEvent: func(event string) {
+			nativeCmdLock.Lock()
+			defer nativeCmdLock.Unlock()
 
-	jsonData, err := json.Marshal(ctrlAction)
+			nativeLogger.Trace().Str("event", event).Msg("rpc event received")
+			switch event {
+			case "resetConfig":
+				nativeLogger.Info().Msg("Reset configuration request via native rpc event")
+				err := resetConfig()
+				if err != nil {
+					nativeLogger.Warn().Err(err).Msg("error resetting config")
+				}
+				_ = rpcReboot(true)
+			case "reboot":
+				nativeLogger.Info().Msg("Reboot request via native rpc event")
+				_ = rpcReboot(true)
+			case "turnOnLocalAccess":
+				nativeLogger.Info().Msg("Turn on local network access via native rpc event")
+				go turnOnLocalAccessOnDisplay()
+			default:
+				nativeLogger.Warn().Str("event", event).Msg("unknown rpc event received")
+			}
+		},
+		OnJPEGFrameBuffer: func(frame *native.FrameBuffer, _ time.Duration) {
+			if server := vncServer.Load(); server != nil {
+				server.PushJPEGFrame(frame)
+			}
+		},
+		OnVideoFrameBuffer: func(frame *native.FrameBuffer, pts time.Duration, codec int) {
+			vncPushVideoFrame(frame, codec)
+			// Service video owns the track while it shows.
+			if osServicesOwnsVideo() {
+				return
+			}
+			session := currentSession
+			if session == nil || session.VideoTrack == nil || codec != sessionVideoCodecType(session) {
+				return
+			}
+			if _, _, err := session.writeVideoFrame(videoClockHardware, frame.Data, pts); err != nil {
+				nativeLogger.Warn().Err(err).Msg("error writing sample")
+			}
+		},
+		GetSessionInfo: func() diagnostics.SessionInfo {
+			info := diagnostics.SessionInfo{
+				ActiveSessions:    getActiveSessions(),
+				HasCurrentSession: currentSession != nil,
+			}
+			if currentSession != nil {
+				sessionInfo := currentSession.GetDiagnosticsInfo()
+				info.ICEConnectionState = sessionInfo.ICEConnectionState
+				info.SignalingState = sessionInfo.SignalingState
+				info.ConnectionState = sessionInfo.ConnectionState
+				info.DataChannels = sessionInfo.DataChannels
+			}
+			return info
+		},
+	})
 	if err != nil {
-		delete(ongoingRequests, ctrlAction.Seq)
-		return nil, fmt.Errorf("error marshaling ctrl action: %w", err)
+		nativeLogger.Fatal().Err(err).Msg("failed to create native proxy")
 	}
 
-	fmt.Println("sending ctrl action", string(jsonData))
-
-	err = WriteCtrlMessage(jsonData)
-	if err != nil {
-		delete(ongoingRequests, ctrlAction.Seq)
-		return nil, fmt.Errorf("error writing ctrl message: %w", err)
+	if err := nativeInstance.Start(); err != nil {
+		nativeLogger.Fatal().Err(err).Msg("failed to start native proxy")
 	}
-
-	select {
-	case response := <-responseChan:
-		delete(ongoingRequests, seq)
-		if response.Error != "" {
-			return nil, fmt.Errorf("error native response: %s", response.Error)
-		}
-		return response, nil
-	case <-time.After(5 * time.Second):
-		close(responseChan)
-		delete(ongoingRequests, seq)
-		return nil, fmt.Errorf("timeout waiting for response")
-	}
-}
-
-func WriteCtrlMessage(message []byte) error {
-	if ctrlSocketConn == nil {
-		return fmt.Errorf("ctrl socket not conn ected")
-	}
-	_, err := ctrlSocketConn.Write(message)
-	return err
-}
-
-var nativeCtrlSocketListener net.Listener
-var nativeVideoSocketListener net.Listener
-
-var ctrlClientConnected = make(chan struct{})
-
-func waitCtrlClientConnected() {
-	<-ctrlClientConnected
-}
-
-func StartNativeSocketServer(socketPath string, handleClient func(net.Conn), isCtrl bool) net.Listener {
-	// Remove the socket file if it already exists
-	if _, err := os.Stat(socketPath); err == nil {
-		if err := os.Remove(socketPath); err != nil {
-			log.Fatalf("Failed to remove existing socket file %s: %v", socketPath, err)
-		}
-	}
-
-	listener, err := net.Listen("unixpacket", socketPath)
-	if err != nil {
-		log.Fatalf("Failed to start server on %s: %v", socketPath, err)
-	}
-
-	log.Printf("Server listening on %s", socketPath)
-
 	go func() {
-		conn, err := listener.Accept()
-		listener.Close()
-		if err != nil {
-			logger.Errorf("failed to accept sock: %v", err)
-		}
-		if isCtrl {
-			close(ctrlClientConnected)
-			logger.Debug("first native ctrl socket client connected")
-		}
-		handleClient(conn)
+		_ = reapplyHostDisplayAdvertisement("native_started")
 	}()
 
-	return listener
-}
-
-func StartNativeCtrlSocketServer() {
-	nativeCtrlSocketListener = StartNativeSocketServer("/var/run/jetkvm_ctrl.sock", handleCtrlClient, true)
-	logger.Debug("native app ctrl sock started")
-}
-
-func StartNativeVideoSocketServer() {
-	nativeVideoSocketListener = StartNativeSocketServer("/var/run/jetkvm_video.sock", handleVideoClient, false)
-	logger.Debug("native app video sock started")
-}
-
-func handleCtrlClient(conn net.Conn) {
-	defer conn.Close()
-
-	logger.Debug("native socket client connected")
-	if ctrlSocketConn != nil {
-		logger.Debugf("closing existing native socket connection")
-		ctrlSocketConn.Close()
-	}
-
-	ctrlSocketConn = conn
-
-	// Restore HDMI EDID if applicable
-	go restoreHdmiEdid()
-
-	readBuf := make([]byte, 4096)
-	for {
-		n, err := conn.Read(readBuf)
-		if err != nil {
-			logger.Errorf("error reading from ctrl sock: %v", err)
-			break
-		}
-		readMsg := string(readBuf[:n])
-		logger.Tracef("ctrl sock msg: %v", readMsg)
-		ctrlResp := CtrlResponse{}
-		err = json.Unmarshal([]byte(readMsg), &ctrlResp)
-		if err != nil {
-			logger.Warnf("error parsing ctrl sock msg: %v", err)
-			continue
-		}
-		if ctrlResp.Seq != 0 {
-			responseChan, ok := ongoingRequests[ctrlResp.Seq]
-			if ok {
-				responseChan <- &ctrlResp
-			}
-		}
-		switch ctrlResp.Event {
-		case "video_input_state":
-			HandleVideoStateMessage(ctrlResp)
-		}
-	}
-
-	logger.Debug("ctrl sock disconnected")
-}
-
-func handleVideoClient(conn net.Conn) {
-	defer conn.Close()
-
-	log.Printf("Native video socket client connected: %v", conn.RemoteAddr())
-
-	inboundPacket := make([]byte, maxFrameSize)
-	lastFrame := time.Now()
-	for {
-		n, err := conn.Read(inboundPacket)
-		if err != nil {
-			log.Println("error during read: %s", err)
-			return
-		}
-		now := time.Now()
-		sinceLastFrame := now.Sub(lastFrame)
-		lastFrame = now
-		//fmt.Println("Video packet received", n, sinceLastFrame)
-		if currentSession != nil {
-			err := currentSession.VideoTrack.WriteSample(media.Sample{Data: inboundPacket[:n], Duration: sinceLastFrame})
-			if err != nil {
-				log.Println("Error writing sample", err)
-			}
-		}
-	}
-}
-
-func ExtractAndRunNativeBin() error {
-	binaryPath := "/userdata/jetkvm/bin/jetkvm_native"
-	if err := ensureBinaryUpdated(binaryPath); err != nil {
-		return fmt.Errorf("failed to extract binary: %w", err)
-	}
-
-	// Make the binary executable
-	if err := os.Chmod(binaryPath, 0755); err != nil {
-		return fmt.Errorf("failed to make binary executable: %w", err)
-	}
-	// Run the binary in the background
-	cmd := exec.Command(binaryPath)
-
-	// Redirect stdout and stderr to the current process
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-
-	// Set the process group ID so we can kill the process and its children when this process exits
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setpgid:   true,
-		Pdeathsig: syscall.SIGKILL,
-	}
-
-	// Start the command
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("failed to start binary: %w", err)
-	}
-
-	//TODO: add auto restart
-	go func() {
-		<-appCtx.Done()
-		logger.Infof("killing process PID: %d", cmd.Process.Pid)
-		err := cmd.Process.Kill()
-		if err != nil {
-			logger.Errorf("failed to kill process: %v", err)
-			return
-		}
-	}()
-
-	fmt.Printf("Binary started with PID: %d\n", cmd.Process.Pid)
-
-	return nil
-}
-
-func shouldOverwrite(destPath string, srcHash []byte) bool {
-	if srcHash == nil {
-		logger.Debug("error reading embedded jetkvm_native.sha256, doing overwriting")
-		return true
-	}
-
-	dstHash, err := os.ReadFile(destPath + ".sha256")
-	if err != nil {
-		logger.Debug("error reading existing jetkvm_native.sha256, doing overwriting")
-		return true
-	}
-
-	return !bytes.Equal(srcHash, dstHash)
-}
-
-func ensureBinaryUpdated(destPath string) error {
-	srcFile, err := resource.ResourceFS.Open("jetkvm_native")
-	if err != nil {
-		return err
-	}
-	defer srcFile.Close()
-
-	srcHash, err := resource.ResourceFS.ReadFile("jetkvm_native.sha256")
-	if err != nil {
-		logger.Debug("error reading embedded jetkvm_native.sha256, proceeding with update")
-		srcHash = nil
-	}
-
-	_, err = os.Stat(destPath)
-	if shouldOverwrite(destPath, srcHash) || err != nil {
-		logger.Info("writing jetkvm_native")
-		_ = os.Remove(destPath)
-		destFile, err := os.OpenFile(destPath, os.O_CREATE|os.O_RDWR, 0755)
-		if err != nil {
-			return err
-		}
-		_, err = io.Copy(destFile, srcFile)
-		destFile.Close()
-		if err != nil {
-			return err
-		}
-		if srcHash != nil {
-			err = os.WriteFile(destPath+".sha256", srcHash, 0644)
-			if err != nil {
-				return err
-			}
-		}
-		logger.Info("jetkvm_native updated")
-	}
-
-	return nil
-}
-
-// Restore the HDMI EDID value from the config.
-// Called after successful connection to jetkvm_native.
-func restoreHdmiEdid() {
-	LoadConfig()
-	if config.EdidString != "" {
-		logger.Infof("Restoring HDMI EDID to %v", config.EdidString)
-		_, err := CallCtrlAction("set_edid", map[string]interface{}{"edid": config.EdidString})
-		if err != nil {
-			logger.Errorf("Failed to restore HDMI EDID: %v", err)
-		}
+	if os.Getenv("JETKVM_CRASH_TESTING") == "1" {
+		nativeInstance.DoNotUseThisIsForCrashTestingOnly()
 	}
 }

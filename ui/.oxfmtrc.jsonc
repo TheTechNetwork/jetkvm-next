@@ -1,0 +1,25 @@
+{
+  "trailingComma": "all",
+  "tabWidth": 2,
+  "semi": true,
+  "useTabs": false,
+  "arrowParens": "avoid",
+  "singleQuote": false,
+  "printWidth": 100,
+  "ignorePatterns": ["localization"],
+  "sortImports": {
+    "internalPattern": [
+      "@/",
+      "@assets/",
+      "@components/",
+      "@hooks/",
+      "@localizations/",
+      "@providers/",
+      "@routes/",
+    ],
+  },
+  "sortTailwindcss": {
+    "functions": ["clsx", "cx"],
+    "stylesheet": "./src/index.css",
+  },
+}

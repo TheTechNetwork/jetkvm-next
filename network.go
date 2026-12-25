@@ -1,165 +1,355 @@
 package kvm
 
 import (
+	"context"
 	"fmt"
-	"github.com/pion/mdns/v2"
-	"golang.org/x/net/ipv4"
-	"golang.org/x/net/ipv6"
 	"net"
-	"os/exec"
+	"net/http"
+	"slices"
 	"time"
 
-	"github.com/vishvananda/netlink"
-	"github.com/vishvananda/netlink/nl"
+	"github.com/jetkvm/kvm/internal/confparser"
+	"github.com/jetkvm/kvm/internal/network/types"
+	"github.com/jetkvm/kvm/internal/ota"
+	"github.com/jetkvm/kvm/pkg/myip"
+	"github.com/jetkvm/kvm/pkg/nmlite"
+	"github.com/jetkvm/kvm/pkg/nmlite/link"
 )
 
-var networkState struct {
-	Up   bool
-	IPv4 string
-	IPv6 string
-	MAC  string
+const (
+	NetIfName = "eth0"
+)
+
+var (
+	networkManager *nmlite.NetworkManager
+	publicIPState  *myip.PublicIPState
+)
+
+type RpcNetworkSettings struct {
+	types.NetworkConfig
 }
 
-type LocalIpInfo struct {
-	IPv4 string
-	IPv6 string
-	MAC  string
+func (s *RpcNetworkSettings) ToNetworkConfig() *types.NetworkConfig {
+	return &s.NetworkConfig
 }
 
-// setDhcpClientState sends signals to udhcpc to change it's current mode
-// of operation. Setting active to true will force udhcpc to renew the DHCP lease.
-// Setting active to false will put udhcpc into idle mode.
-func setDhcpClientState(active bool) {
-	var signal string;
-	if active {
-		signal = "-SIGUSR1"
-	} else {
-		signal = "-SIGUSR2"
-	}
+type PostRebootAction struct {
+	HealthCheck string `json:"healthCheck"`
+	RedirectTo  string `json:"redirectTo"`
+}
 
-	cmd := exec.Command("/usr/bin/killall", signal, "udhcpc");
-	if err := cmd.Run(); err != nil {
-		fmt.Printf("network: setDhcpClientState: failed to change udhcpc state: %s\n", err)
+func toRpcNetworkSettings(config *types.NetworkConfig) *RpcNetworkSettings {
+	return &RpcNetworkSettings{
+		NetworkConfig: *config,
 	}
 }
 
-func checkNetworkState() {
-	iface, err := netlink.LinkByName("eth0")
-	if err != nil {
-		fmt.Printf("failed to get eth0 interface: %v\n", err)
+func restartMdns() {
+	if mDNS == nil {
 		return
 	}
 
-	newState := struct {
-		Up   bool
-		IPv4 string
-		IPv6 string
-		MAC  string
-	}{
-		Up:  iface.Attrs().OperState == netlink.OperUp,
-		MAC: iface.Attrs().HardwareAddr.String(),
+	options := getMdnsOptions()
+	if options == nil {
+		return
 	}
 
-	addrs, err := netlink.AddrList(iface, nl.FAMILY_ALL)
-	if err != nil {
-		fmt.Printf("failed to get addresses for eth0: %v\n", err)
-	}
-
-	// If the link is going down, put udhcpc into idle mode.
-	// If the link is coming back up, activate udhcpc and force it to renew the lease.
-	if newState.Up != networkState.Up {
-		setDhcpClientState(newState.Up)
-	}
-
-	for _, addr := range addrs {
-		if addr.IP.To4() != nil {
-			if !newState.Up && networkState.Up {
-				// If the network is going down, remove all IPv4 addresses from the interface.
-				fmt.Printf("network: state transitioned to down, removing IPv4 address %s\n", addr.IP.String())
-				err := netlink.AddrDel(iface, &addr)
-				if err != nil {
-					fmt.Printf("network: failed to delete %s", addr.IP.String())
-				}
-
-				newState.IPv4 = "..."
-			} else {
-				newState.IPv4 = addr.IP.String()
-			}
-		} else if addr.IP.To16() != nil && newState.IPv6 == "" {
-			newState.IPv6 = addr.IP.String()
-		}
-	}
-
-	if newState != networkState {
-		networkState = newState
-		fmt.Println("network state changed")
-		requestDisplayUpdate()
+	if err := mDNS.SetOptions(options); err != nil {
+		networkLogger.Error().Err(err).Msg("failed to restart mDNS")
 	}
 }
 
-func startMDNS() error {
-	addr4, err := net.ResolveUDPAddr("udp4", mdns.DefaultAddressIPv4)
-	if err != nil {
-		return err
+func triggerTimeSyncOnNetworkStateChange() {
+	if timeSync == nil {
+		return
 	}
 
-	addr6, err := net.ResolveUDPAddr("udp6", mdns.DefaultAddressIPv6)
-	if err != nil {
-		return err
+	// set the NTP servers from the network manager
+	if networkManager != nil {
+		ntpServers := make([]string, len(networkManager.NTPServers()))
+		for i, server := range networkManager.NTPServers() {
+			ntpServers[i] = server.String()
+		}
+		networkLogger.Info().Strs("ntpServers", ntpServers).Msg("setting NTP servers from network manager")
+		timeSync.SetDhcpNtpAddresses(ntpServers)
 	}
 
-	l4, err := net.ListenUDP("udp4", addr4)
-	if err != nil {
-		return err
+	// sync time
+	go func() {
+		if err := timeSync.Sync(); err != nil {
+			networkLogger.Error().Err(err).Msg("failed to sync time after network state change")
+		}
+	}()
+}
+
+func setPublicIPReadyState(ipv4Ready, ipv6Ready bool) {
+	if publicIPState == nil {
+		return
+	}
+	publicIPState.SetIPv4AndIPv6(ipv4Ready, ipv6Ready)
+}
+
+func networkStateChanged(_ string, state types.InterfaceState) {
+	// do not block the main thread
+	go waitCtrlAndRequestDisplayUpdate(false, "network_state_changed")
+
+	if currentSession != nil {
+		writeJSONRPCEvent("networkState", state.ToRpcInterfaceState(), currentSession)
 	}
 
-	l6, err := net.ListenUDP("udp6", addr6)
-	if err != nil {
-		return err
+	if state.Online {
+		networkLogger.Info().Msg("network state changed to online, triggering time sync")
+		triggerTimeSyncOnNetworkStateChange()
 	}
 
-	_, err = mdns.Server(ipv4.NewPacketConn(l4), ipv6.NewPacketConn(l6), &mdns.Config{
-		LocalNames: []string{"jetkvm.local"}, //TODO: make it configurable
-	})
-	if err != nil {
-		return err
+	setPublicIPReadyState(state.IPv4Ready, state.IPv6Ready)
+
+	// always restart mDNS when the network state changes
+	if mDNS != nil {
+		restartMdns()
 	}
-	//defer server.Close()
+}
+
+func validateNetworkConfig() {
+	err := confparser.SetDefaultsAndValidate(config.NetworkConfig)
+	if err == nil {
+		return
+	}
+
+	networkLogger.Error().Err(err).Msg("failed to validate config, reverting to default config")
+	if err := SaveBackupConfig(); err != nil {
+		networkLogger.Error().Err(err).Msg("failed to save backup config")
+	}
+
+	// do not use a pointer to the default config
+	// it has been already changed during LoadConfig
+	config.NetworkConfig = &(types.NetworkConfig{})
+	if err := SaveConfig(); err != nil {
+		networkLogger.Error().Err(err).Msg("failed to save config")
+	}
+}
+
+func initNetwork() error {
+	ensureConfigLoaded()
+
+	// validate the config, if it's invalid, revert to the default config and save the backup
+	validateNetworkConfig()
+
+	nc := config.NetworkConfig
+
+	nm := nmlite.NewNetworkManager(context.Background(), networkLogger)
+	networkLogger.Info().Interface("networkConfig", nc.Redacted()).Str("hostname", nc.Hostname.String).Str("domain", nc.Domain.String).Msg("initializing network manager")
+	_ = setHostname(nm, nc.Hostname.String, nc.Domain.String)
+	nm.SetOnInterfaceStateChange(networkStateChanged)
+	if err := nm.AddInterface(NetIfName, nc); err != nil {
+		return fmt.Errorf("failed to add interface: %w", err)
+	}
+	_ = nm.StopUnusedDHCPClient()
+
+	networkManager = nm
+
 	return nil
 }
 
-func init() {
-	updates := make(chan netlink.LinkUpdate)
-	done := make(chan struct{})
+func initPublicIPState() {
+	// the feature will be only enabled if the cloud has been adopted
+	// due to privacy reasons
 
-	if err := netlink.LinkSubscribe(updates, done); err != nil {
-		fmt.Println("failed to subscribe to link updates: %v", err)
-		return
-	}
-
-	go func() {
-		waitCtrlClientConnected()
-		checkNetworkState()
-		ticker := time.NewTicker(1 * time.Second)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case update := <-updates:
-				if update.Link.Attrs().Name == "eth0" {
-					fmt.Printf("link update: %+v\n", update)
-					checkNetworkState()
+	// but it will be initialized anyway to avoid nil pointer dereferences
+	ps := myip.NewPublicIPState(&myip.PublicIPStateConfig{
+		Logger:             networkLogger,
+		CloudflareEndpoint: config.CloudURL,
+		APIEndpoint:        "",
+		IPv4:               false,
+		IPv6:               false,
+		HttpClientGetter: func(family int) *http.Client {
+			transport := http.DefaultTransport.(*http.Transport).Clone()
+			transport.Proxy = config.NetworkConfig.GetTransportProxyFunc()
+			transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				netType := network
+				switch family {
+				case link.AfInet:
+					netType = "tcp4"
+				case link.AfInet6:
+					netType = "tcp6"
 				}
-			case <-ticker.C:
-				checkNetworkState()
-			case <-done:
-				return
+				return (&net.Dialer{}).DialContext(ctx, netType, addr)
 			}
-		}
-	}()
-	fmt.Println("Starting mDNS server")
-	err := startMDNS()
-	if err != nil {
-		fmt.Println("failed to run mDNS: %v", err)
+
+			return &http.Client{
+				Transport: transport,
+				Timeout:   30 * time.Second,
+			}
+		},
+	})
+	publicIPState = ps
+}
+
+func setHostname(nm *nmlite.NetworkManager, hostname, domain string) error {
+	if nm == nil {
+		return nil
 	}
+
+	if hostname == "" {
+		hostname = GetDefaultHostname()
+	}
+
+	return nm.SetHostname(hostname, domain)
+}
+
+func sameIPv4Static(a, b *types.IPv4StaticConfig) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Address == b.Address && a.Netmask == b.Netmask && a.Gateway == b.Gateway && slices.Equal(a.DNS, b.DNS)
+}
+
+func shouldRebootForNetworkChange(oldConfig, newConfig *types.NetworkConfig) (rebootRequired bool, postRebootAction *ota.PostRebootAction) {
+	l := networkLogger.With().
+		Interface("old", oldConfig.Redacted()).
+		Interface("new", newConfig.Redacted()).
+		Logger()
+
+	oldIPv4Mode := oldConfig.IPv4Mode.String
+	newIPv4Mode := newConfig.IPv4Mode.String
+
+	// IPv4 mode change requires reboot
+	if newIPv4Mode != oldIPv4Mode {
+		rebootRequired = true
+		l.Info().Msg("IPv4 mode changed with udhcpc, reboot required")
+
+		if newIPv4Mode == "static" && oldIPv4Mode != "static" {
+			postRebootAction = &ota.PostRebootAction{
+				HealthCheck: fmt.Sprintf("//%s/device/status", newConfig.IPv4Static.Address.String),
+				RedirectTo:  fmt.Sprintf("//%s", newConfig.IPv4Static.Address.String),
+			}
+			l.Info().Interface("postRebootAction", postRebootAction).Msg("IPv4 mode changed to static, reboot required")
+		}
+
+		return rebootRequired, postRebootAction
+	}
+
+	// IPv4 static config changes require reboot
+	if newIPv4Mode == "static" && !sameIPv4Static(oldConfig.IPv4Static, newConfig.IPv4Static) {
+		rebootRequired = true
+
+		// Handle IP change for redirect (only if both are not nil and IP changed)
+		if newConfig.IPv4Static != nil && oldConfig.IPv4Static != nil &&
+			newConfig.IPv4Static.Address.String != oldConfig.IPv4Static.Address.String {
+			postRebootAction = &ota.PostRebootAction{
+				HealthCheck: fmt.Sprintf("//%s/device/status", newConfig.IPv4Static.Address.String),
+				RedirectTo:  fmt.Sprintf("//%s", newConfig.IPv4Static.Address.String),
+			}
+
+			l.Info().Interface("postRebootAction", postRebootAction).Msg("IPv4 static config changed, reboot required")
+		}
+
+		return rebootRequired, postRebootAction
+	}
+
+	// IPv6 mode change requires reboot
+	if newConfig.IPv6Mode.String != oldConfig.IPv6Mode.String {
+		rebootRequired = true
+		l.Info().Msg("IPv6 mode changed, reboot required")
+	}
+
+	return rebootRequired, postRebootAction
+}
+
+func rpcGetNetworkState() *types.RpcInterfaceState {
+	state, _ := networkManager.GetInterfaceState(NetIfName)
+	return state.ToRpcInterfaceState()
+}
+
+func rpcGetNetworkSettings() *RpcNetworkSettings {
+	return toRpcNetworkSettings(config.NetworkConfig)
+}
+
+func rpcSetNetworkSettings(settings RpcNetworkSettings) (*RpcNetworkSettings, error) {
+	netConfig := settings.ToNetworkConfig()
+
+	l := networkLogger.With().
+		Str("interface", NetIfName).
+		Interface("newConfig", netConfig.Redacted()).
+		Logger()
+
+	l.Debug().Msg("setting new config")
+
+	// Check if reboot is needed
+	rebootRequired, postRebootAction := shouldRebootForNetworkChange(config.NetworkConfig, netConfig)
+
+	// If reboot required, send willReboot event before applying network config
+	if rebootRequired {
+		l.Info().Msg("Sending willReboot event before applying network config")
+		writeJSONRPCEvent("willReboot", postRebootAction, currentSession)
+	}
+
+	previousHostname := config.NetworkConfig.Hostname.String
+	_ = setHostname(networkManager, netConfig.Hostname.String, netConfig.Domain.String)
+
+	s := networkManager.SetInterfaceConfig(NetIfName, netConfig)
+	if s != nil {
+		return nil, s
+	}
+	l.Debug().Msg("new config applied")
+
+	newConfig, err := networkManager.GetInterfaceConfig(NetIfName)
+	if err != nil {
+		return nil, err
+	}
+	config.NetworkConfig = newConfig
+
+	if timeSync != nil {
+		timeSync.SetNetworkConfig(newConfig)
+		go func() {
+			if err := timeSync.Sync(); err != nil {
+				l.Error().Err(err).Msg("failed to sync time after network settings change")
+			}
+		}()
+	}
+
+	l.Debug().Msg("saving new config")
+	if err := SaveConfig(); err != nil {
+		return nil, err
+	}
+
+	if rebootRequired {
+		l.Info().Msg("Rebooting due to network changes")
+		if err := hwReboot(true, postRebootAction, 0); err != nil {
+			return nil, err
+		}
+	} else if hostname := newConfig.Hostname.String; hostname != previousHostname {
+		l.Info().Str("from", previousHostname).Str("to", hostname).Msg("hostname changed, applying it without a reboot")
+		go applyHostname()
+	}
+
+	return toRpcNetworkSettings(newConfig), nil
+}
+
+func applyHostname() {
+	if session := currentSession; session != nil {
+		writeJSONRPCEvent("networkState", rpcGetNetworkState(), session)
+	}
+	restartMdns()
+	restartTailscaleForHostname()
+}
+
+func rpcRenewDHCPLease() error {
+	return networkManager.RenewDHCPLease(NetIfName)
+}
+
+func rpcGetPublicIPAddresses(refresh bool) ([]myip.PublicIP, error) {
+	if publicIPState == nil {
+		return nil, fmt.Errorf("public IP state not initialized")
+	}
+
+	// Only allow refresh when cloud is adopted, to avoid sending requests
+	// to api.jetkvm.com when the user has not opted into cloud features.
+	if refresh && config.CloudToken != "" && config.CloudURL != "" {
+		if err := publicIPState.ForceUpdate(); err != nil {
+			return nil, err
+		}
+	}
+
+	return publicIPState.GetAddresses(), nil
 }
