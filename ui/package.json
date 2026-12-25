@@ -47,7 +47,7 @@
     "cva": "^1.0.0-beta.4",
     "dayjs": "^1.11.19",
     "focus-trap-react": "^11.0.4",
-    "framer-motion": "^12.23.26",
+    "motion": "^12.23.26",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "react-hook-form": "^7.68.0",
