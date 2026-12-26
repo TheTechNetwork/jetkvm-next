@@ -350,6 +350,8 @@ github.com/jackpal/go-nat-pmp v1.0.2/go.mod h1:QPH045xvCAeXUZOxsnwmrtiCoxIr9eob+
 github.com/jellydator/ttlcache/v3 v3.1.0 h1:0gPFG0IHHP6xyUyXq+JaD8fwkDCqgqwohXNJBcYE71g=
 github.com/jellydator/ttlcache/v3 v3.1.0/go.mod h1:hi7MGFdMAwZna5n2tuvh63DvFLzVKySzCVW6+0gA2n4=
 github.com/jessevdk/go-flags v1.4.0/go.mod h1:4FA24M0QyGHXBuZZK/XkWh8h0e1EYbRYJSGM75WSRxI=
+github.com/jetkvm/netbird v0.0.0-20261215144349-e13290061ce1 h1:5dW1qjN32UU4N79oriA/QpfeoxOlD3GujnZC2iTJPE8=
+github.com/jetkvm/netbird v0.0.0-20261215144349-e13290061ce1/go.mod h1:vOlaSirTId+7Y4HaqLOnNU5vh7WTNE/u4+YkMPNRXMA=
 github.com/jetkvm/netbird v0.85.2-0.20261215224045-53b3ce1ea5d1 h1:W9IXsJWQfuEejwQz9wEtga1SJmvLIaIVehFkbqPpQlg=
 github.com/jetkvm/netbird v0.85.2-0.20261215224045-53b3ce1ea5d1/go.mod h1:sXm4SPQQST6vGwHMr/xZwWFKJ0CucPcg4fQEUmd+Jtg=
 github.com/jezek/xgb v1.3.0 h1:Wa1pn4GVtcmNVAVB6/pnQVJ7xPFZVZ/W1Tc27msDhgI=
