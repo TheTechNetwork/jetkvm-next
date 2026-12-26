@@ -246,4 +246,4 @@ require (
 
 replace github.com/cloudflare/circl => codeberg.org/cunicu/circl v0.0.0-20230801113412-fec58fc7b5f6
 
-replace github.com/netbirdio/netbird => github.com/jetkvm/netbird v0.85.2-0.20261215224045-53b3ce1ea5d1
+replace github.com/netbirdio/netbird => github.com/jetkvm/netbird v0.0.0-20261215144349-e13290061ce1
