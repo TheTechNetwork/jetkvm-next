@@ -42,7 +42,7 @@ require (
 	github.com/psanford/httpreadat v0.1.0
 	github.com/rs/xid v1.6.0
 	github.com/rs/zerolog v1.35.1
-	github.com/sourcegraph/tf-dag v0.2.2-0.20250131204052-3e8ff1477b4f
+	github.com/sourcegraph/tf-dag v0.2.2-0.20261112112357-bb7cf992df47
 	github.com/stretchr/testify v1.12.1
 	github.com/tailscale/wireguard-go v0.0.0-20260715223240-2e01ba5b00f0
 	github.com/vearutop/statigz v1.5.0
