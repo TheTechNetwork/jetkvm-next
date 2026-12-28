@@ -15,8 +15,8 @@ require (
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/erikdubbelboer/gspt v0.0.0-20210805194459-ce36a5128377
 	github.com/fsnotify/fsnotify v1.10.1
-	github.com/gin-contrib/logger v1.2.12
-	github.com/gin-gonic/gin v1.12.0
+	github.com/gin-contrib/logger v1.2.14
+	github.com/gin-gonic/gin v1.13.0
 	github.com/go-co-op/gocron/v2 v2.23.2
 	github.com/google/nftables v0.3.0
 	github.com/google/uuid v1.6.0
@@ -50,8 +50,8 @@ require (
 	github.com/vishvananda/netns v0.0.5
 	go.bug.st/serial v1.8.0
 	go4.org/mem v0.0.0-20240501181205-ae6ca9944745
-	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.63.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/text v0.45.0
