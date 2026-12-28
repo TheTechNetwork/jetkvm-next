@@ -44,7 +44,7 @@ require (
 	github.com/rs/zerolog v1.35.1
 	github.com/sourcegraph/tf-dag v0.2.2-0.20250131204052-3e8ff1477b4f
 	github.com/stretchr/testify v1.12.1
-	github.com/tailscale/wireguard-go v0.0.0-20260715223240-2e01ba5b00f0
+	github.com/tailscale/wireguard-go v0.0.0-20261216212208-037db92a21ff
 	github.com/vearutop/statigz v1.5.0
 	github.com/vishvananda/netlink v1.3.1
 	github.com/vishvananda/netns v0.0.5
